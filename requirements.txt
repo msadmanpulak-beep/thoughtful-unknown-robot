@@ -1,0 +1,6 @@
+requests
+edge-tts
+numpy
+moviepy==2.1.2
+google-api-python-client
+google-auth-oauthlib

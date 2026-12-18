@@ -2,7 +2,7 @@
 #  The Thoughtful Unknown - Daily Video Robot
 #  Makes one video and uploads it to YouTube. You do not need to edit this file.
 # =====================================================================
-import os, sys, json, random, re, time, datetime, asyncio, wave, shutil
+import os, sys, json, random, re, time, datetime, asyncio, wave, shutil, subprocess
 import requests
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -314,6 +314,23 @@ def stock_clip(query, keys, used, dest):
     return None
 
 
+def normalize_clip(path):
+    """Re-saves a stock clip in one clean, standard format (removes odd hidden tracks)."""
+    try:
+        import imageio_ffmpeg
+        exe = imageio_ffmpeg.get_ffmpeg_exe()
+        out = path.replace(".mp4", "_clean.mp4")
+        cmd = [exe, "-y", "-loglevel", "error", "-i", path, "-map", "0:v:0", "-an", "-sn", "-dn", "-t", "30",
+               "-vf", "scale=%d:%d:force_original_aspect_ratio=increase,crop=%d:%d,fps=%d,setsar=1" % (W, H, W, H, FPS),
+               "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p", out]
+        subprocess.run(cmd, check=True, timeout=300, stdin=subprocess.DEVNULL)
+        if os.path.exists(out) and os.path.getsize(out) > 1000:
+            return out
+    except Exception as e:
+        log("Could not clean a footage clip (%s). Using a plain background for that scene." % str(e)[:120])
+    return None
+
+
 def make_music(path, seconds):
     """Creates calm, original ambient background music (no copyright problems)."""
     import numpy as np
@@ -379,15 +396,20 @@ def build_video(scenes, music_path, out_path):
         narr = AudioFileClip(s["audio"])
         dur = narr.duration + 0.5
 
+        c = None
         if s.get("clip"):
-            c = VideoFileClip(s["clip"]).without_audio()
-            c = c.resized(max(W / c.w, H / c.h))
-            c = c.cropped(x_center=c.w / 2, y_center=c.h / 2, width=W, height=H)
-            if c.duration < dur:
-                n = int(dur // c.duration) + 1
-                c = concatenate_videoclips([c] * n)
-            c = c.subclipped(0, dur)
-        else:
+            try:
+                c = VideoFileClip(s["clip"]).without_audio()
+                c = c.resized(max(W / c.w, H / c.h))
+                c = c.cropped(x_center=c.w / 2, y_center=c.h / 2, width=W, height=H)
+                if c.duration < dur:
+                    n = int(dur // c.duration) + 1
+                    c = concatenate_videoclips([c] * n)
+                c = c.subclipped(0, dur)
+            except Exception as e:
+                log("A footage clip could not be read (%s). Using a plain background." % str(e)[:100])
+                c = None
+        if c is None:
             c = ColorClip((W, H), color=(12, 16, 32), duration=dur)
 
         subs = []
@@ -520,8 +542,10 @@ def main():
         audio = os.path.join(work, "voice_%02d.mp3" % i)
         make_voice(text, audio, keys)
         clip = stock_clip(str(s.get("visual_query", "nature")), keys, used, os.path.join(work, "clip_%02d.mp4" % i))
+        if clip:
+            clip = normalize_clip(clip)
         if not clip:
-            log("No footage found for scene %d, using a plain background." % (i + 1))
+            log("No usable footage for scene %d, using a plain background." % (i + 1))
         scenes.append({"audio": audio, "clip": clip, "text": text})
 
     log("Step 3/5: making background music...")

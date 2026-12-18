@@ -103,28 +103,54 @@ def parse_json(text):
     return json.loads(text)
 
 
+def find_models(keys):
+    """Asks Google which AI models work right now, newest 'flash' models first."""
+    found = []
+    try:
+        r = requests.get("https://generativelanguage.googleapis.com/v1beta/models",
+                         params={"key": keys["GEMINI_API_KEY"], "pageSize": 200}, timeout=60)
+        if r.status_code == 200:
+            for m in r.json().get("models", []):
+                name = m.get("name", "").replace("models/", "")
+                if "generateContent" not in m.get("supportedGenerationMethods", []):
+                    continue
+                low = name.lower()
+                if "flash" not in low or any(x in low for x in ("image", "tts", "live", "audio", "embed", "exp", "robotics", "computer", "thinking")):
+                    continue
+                ver = re.search(r"gemini-(\d+(?:\.\d+)?)", low)
+                v = float(ver.group(1)) if ver else 0.0
+                found.append((-v, "lite" in low, "latest" in low, name))
+    except Exception as e:
+        log("Could not list AI models (%s)." % e)
+    found.sort()
+    return [x[3] for x in found]
+
+
 def gemini_json(prompt, keys):
-    models = [keys.get("GEMINI_MODEL") or "gemini-2.5-flash", "gemini-2.5-flash", "gemini-flash-latest", "gemini-2.0-flash"]
+    models = [keys.get("GEMINI_MODEL")] + find_models(keys) + ["gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-flash-latest", "gemini-flash-lite-latest"]
     tried, last = [], ""
     for m in models:
-        if m in tried:
+        if not m or m in tried:
             continue
+        if len(tried) >= 6:
+            break
         tried.append(m)
         url = "https://generativelanguage.googleapis.com/v1beta/models/%s:generateContent" % m
         body = {
             "contents": [{"parts": [{"text": prompt}]}],
             "generationConfig": {"responseMimeType": "application/json", "temperature": 0.9},
         }
-        for attempt in range(3):
+        for attempt in range(2):
             try:
-                r = requests.post(url, params={"key": keys["GEMINI_API_KEY"]}, json=body, timeout=180)
+                r = requests.post(url, params={"key": keys["GEMINI_API_KEY"]}, json=body, timeout=240)
             except requests.RequestException as e:
                 last = str(e)
-                time.sleep(5)
-                continue
+                break
             if r.status_code == 200:
                 try:
-                    return parse_json(r.json()["candidates"][0]["content"]["parts"][0]["text"])
+                    out = parse_json(r.json()["candidates"][0]["content"]["parts"][0]["text"])
+                    log("AI writer used: %s" % m)
+                    return out
                 except Exception as e:
                     last = "bad answer format: %s" % e
                     break
@@ -133,7 +159,7 @@ def gemini_json(prompt, keys):
                 time.sleep(20 * (attempt + 1))
                 continue
             break
-        log("Model %s did not work (%s). Trying the next one." % (m, last))
+        log("Model %s did not work (%s). Trying the next one." % (m, str(last)[:150]))
     raise RuntimeError("The AI writer could not answer: %s" % last)
 
 

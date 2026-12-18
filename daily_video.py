@@ -2,7 +2,7 @@
 #  The Thoughtful Unknown - Daily Video Robot
 #  Makes one video and uploads it to YouTube. You do not need to edit this file.
 # =====================================================================
-import os, sys, json, random, re, time, datetime, asyncio, wave, shutil, subprocess
+import os, sys, json, random, re, time, datetime, asyncio, wave, shutil, subprocess, math
 import requests
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -13,6 +13,7 @@ except Exception:
     pass
 
 W, H, FPS = 1280, 720, 24
+MAX_SHOT = 8.0   # no picture stays on screen longer than this many seconds
 SCOPES = ["https://www.googleapis.com/auth/youtube.upload"]
 
 CHANNEL_INFO = """
@@ -185,9 +186,10 @@ Rules:
 - Scene 1 must be a strong hook that makes people curious. Last scene ends with one thoughtful question
   for the viewer and a short line inviting them to subscribe to The Thoughtful Unknown.
 - Narration is plain spoken English only: no stage directions, no emojis, no hashtags, no scene numbers.
-- For each scene give "visual_query": 2-3 simple English words to search a free stock-video site for
-  matching footage (concrete, filmable things such as "ancient ruins", "night sky stars", "brain scan",
-  "foggy forest"). Avoid names of people and brands.
+- For each scene give "visual_queries": a list of 3 different searches, each 2-3 simple English words,
+  for a free stock-video site (concrete, filmable things such as "ancient ruins", "night sky stars",
+  "brain scan", "foggy forest"). The pictures change every few seconds, so the 3 searches should show
+  3 different things that fit what is being said. Avoid names of people and brands.
 
 Return ONLY JSON in exactly this shape:
 {
@@ -195,7 +197,7 @@ Return ONLY JSON in exactly this shape:
   "description": "2-3 sentence YouTube description",
   "hashtags": ["#ThoughtfulUnknown", "#...", "#...", "#..."],
   "tags": ["keyword one", "keyword two", "..."],
-  "scenes": [ {"narration": "...", "visual_query": "..."} ]
+  "scenes": [ {"narration": "...", "visual_queries": ["...", "...", "..."]} ]
 }
 """ % (CHANNEL_INFO, category, ", ".join(trending) if trending else "(none available)", "; ".join(past) if past else "(none yet)")
 
@@ -320,7 +322,7 @@ def normalize_clip(path):
         import imageio_ffmpeg
         exe = imageio_ffmpeg.get_ffmpeg_exe()
         out = path.replace(".mp4", "_clean.mp4")
-        cmd = [exe, "-y", "-loglevel", "error", "-i", path, "-map", "0:v:0", "-an", "-sn", "-dn", "-t", "30",
+        cmd = [exe, "-y", "-loglevel", "error", "-i", path, "-map", "0:v:0", "-an", "-sn", "-dn", "-t", "9",
                "-vf", "scale=%d:%d:force_original_aspect_ratio=increase,crop=%d:%d,fps=%d,setsar=1" % (W, H, W, H, FPS),
                "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p", out]
         subprocess.run(cmd, check=True, timeout=300, stdin=subprocess.DEVNULL)
@@ -329,6 +331,14 @@ def normalize_clip(path):
     except Exception as e:
         log("Could not clean a footage clip (%s). Using a plain background for that scene." % str(e)[:120])
     return None
+
+
+def audio_length(path):
+    from moviepy import AudioFileClip
+    a = AudioFileClip(path)
+    d = a.duration
+    a.close()
+    return d
 
 
 def make_music(path, seconds):
@@ -386,6 +396,23 @@ def chunk_words(text, n=5):
     return chunks
 
 
+def make_shot(path, dur, start=0.0):
+    from moviepy import VideoFileClip, ColorClip, concatenate_videoclips
+    if path:
+        try:
+            c = VideoFileClip(path).without_audio()
+            c = c.resized(max(W / c.w, H / c.h))
+            c = c.cropped(x_center=c.w / 2, y_center=c.h / 2, width=W, height=H)
+            if c.duration < dur:
+                c = concatenate_videoclips([c] * (int(dur // c.duration) + 1))
+            if start and c.duration >= start + dur:
+                return c.subclipped(start, start + dur)
+            return c.subclipped(0, dur)
+        except Exception as e:
+            log("A footage clip could not be read (%s). Using a plain background." % str(e)[:100])
+    return ColorClip((W, H), color=(12, 16, 32), duration=dur)
+
+
 def build_video(scenes, music_path, out_path):
     """scenes = list of dicts: audio (mp3 path), clip (mp4 path or None), text (narration)."""
     from moviepy import (VideoFileClip, AudioFileClip, TextClip, CompositeVideoClip, ColorClip,
@@ -396,21 +423,15 @@ def build_video(scenes, music_path, out_path):
         narr = AudioFileClip(s["audio"])
         dur = narr.duration + 0.5
 
-        c = None
-        if s.get("clip"):
-            try:
-                c = VideoFileClip(s["clip"]).without_audio()
-                c = c.resized(max(W / c.w, H / c.h))
-                c = c.cropped(x_center=c.w / 2, y_center=c.h / 2, width=W, height=H)
-                if c.duration < dur:
-                    n = int(dur // c.duration) + 1
-                    c = concatenate_videoclips([c] * n)
-                c = c.subclipped(0, dur)
-            except Exception as e:
-                log("A footage clip could not be read (%s). Using a plain background." % str(e)[:100])
-                c = None
-        if c is None:
-            c = ColorClip((W, H), color=(12, 16, 32), duration=dur)
+        n = s.get("shots", 1)
+        clips = s.get("clips") or ([s["clip"]] if s.get("clip") else [])
+        shot_dur = dur / n
+        parts = []
+        for j in range(n):
+            path = clips[j % len(clips)] if clips else None
+            reuse = bool(clips) and j >= len(clips)
+            parts.append(make_shot(path, shot_dur, 4.0 if reuse else 0.0))
+        c = concatenate_videoclips(parts, method="chain") if len(parts) > 1 else parts[0]
 
         subs = []
         chunks = chunk_words(s["text"])
@@ -420,8 +441,8 @@ def build_video(scenes, music_path, out_path):
         span = narr.duration - 0.1
         for ch, wgt in zip(chunks, weights):
             d = span * wgt / total
-            tc = TextClip(font=font, text=ch, font_size=46, color="white", stroke_color="black",
-                          stroke_width=3, method="caption", size=(1100, 120), text_align="center")
+            tc = TextClip(font=font, text=ch, font_size=46, color="white",
+                          method="caption", size=(1100, 120), text_align="center")
             tc = tc.with_start(t).with_duration(max(d, 0.3)).with_position(("center", 560))
             subs.append(tc)
             t += d
@@ -541,12 +562,22 @@ def main():
         text = " ".join(str(s["narration"]).split())
         audio = os.path.join(work, "voice_%02d.mp3" % i)
         make_voice(text, audio, keys)
-        clip = stock_clip(str(s.get("visual_query", "nature")), keys, used, os.path.join(work, "clip_%02d.mp4" % i))
-        if clip:
-            clip = normalize_clip(clip)
-        if not clip:
+        dur = audio_length(audio) + 0.5
+        n = max(1, int(math.ceil(dur / MAX_SHOT)))
+        queries = s.get("visual_queries") or s.get("visual_query") or ["nature"]
+        if isinstance(queries, str):
+            queries = [queries]
+        clips = []
+        for j in range(n):
+            q = str(queries[j % len(queries)])
+            c = stock_clip(q, keys, used, os.path.join(work, "clip_%02d_%d.mp4" % (i, j)))
+            if c:
+                c = normalize_clip(c)
+            if c:
+                clips.append(c)
+        if not clips:
             log("No usable footage for scene %d, using a plain background." % (i + 1))
-        scenes.append({"audio": audio, "clip": clip, "text": text})
+        scenes.append({"audio": audio, "clips": clips, "shots": n, "text": text})
 
     log("Step 3/5: making background music...")
     music = os.path.join(work, "music.wav")

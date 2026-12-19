@@ -59,7 +59,7 @@ def load_keys():
                     continue
                 k, v = line.split("=", 1)
                 keys[k.strip()] = v.strip().strip('"').strip("'")
-    for k in ("GEMINI_API_KEY", "PIXABAY_API_KEY", "PEXELS_API_KEY", "POLLINATIONS_API_KEY", "VOICE", "GEMINI_MODEL"):
+    for k in ("GEMINI_API_KEY", "PIXABAY_API_KEY", "PEXELS_API_KEY", "POLLINATIONS_API_KEY", "PUBLISH_AT_UTC", "VOICE", "GEMINI_MODEL"):
         if os.environ.get(k):
             keys[k] = os.environ[k].strip()
     if not keys.get("GEMINI_API_KEY") or "PASTE" in keys["GEMINI_API_KEY"]:
@@ -189,17 +189,7 @@ Rules:
 - Scene 1 must be a strong hook that makes people curious. Last scene ends with one thoughtful question
   for the viewer and a short line inviting them to subscribe to The Thoughtful Unknown.
 - Narration is plain spoken English only: no stage directions, no emojis, no hashtags, no scene numbers.
-- VISUALS: for each scene give "shots": a list of exactly 4 pictures that change every few seconds.
-  The look of this channel: cinematic, realistic, high quality, a science-documentary atmosphere, with
-  atmospheric lighting. EVERY picture must directly show what the narration is saying at that moment. Never
-  use generic filler pictures. Each shot is either
-    {"kind": "ai", "prompt": "..."}   an AI-made picture (use for about 80 percent of the shots). Write the
-        prompt like a film director: subject, setting, camera angle, lighting, mood, colours, and scientific
-        details (for example "deep space nebula in violet and teal, a newborn star glowing at the centre,
-        wide anamorphic shot, soft volumetric light"). Realistic and scientifically accurate. No text or
-        letters, no cartoon or illustration look, avoid close-up faces, no real people, no brands.
-    {"kind": "stock", "query": "2-3 simple words"}   a real stock video, ONLY when real filmed footage is
-        clearly better than AI (for example "ocean waves", "city traffic night", "forest fog").
+- Do NOT describe pictures or shots. The visuals (a real video clip for every subtitle line) are chosen later.
 - TITLE: very easy words (like a 12-year-old would say), 40-60 characters, makes people curious, puts the
   main topic word near the start, honest (the video must deliver what the title promises). Good patterns:
   "Why ...?", "What Really ...", "The Strange Truth About ...", "How ... Actually Works". No ALL CAPS words,
@@ -215,9 +205,6 @@ STYLE EXAMPLE (copy the quality, tone and format, NEVER the topic): a good openi
   narration: "Think of a simple action, like lifting your hand. You feel completely in control, choosing the exact
   moment to move. But modern neuroscience reveals a startling puzzle: your brain may have already started the
   action before you even felt the urge."
-  shots: "Cinematic close-up of a human hand resting quietly on a dark polished wooden table, warm side lighting,
-  soft atmospheric dust motes, 35mm film still" / "Abstract visualization of glowing synaptic pathways branching
-  across a translucent human cortex, deep indigo and violet ambient lighting, shallow depth of field".
   A good title: "Why Your Brain Makes Decisions Before You Do". Good thumbnail text: "WHO DECIDES?".
 
 Return ONLY JSON in exactly this shape:
@@ -227,7 +214,7 @@ Return ONLY JSON in exactly this shape:
   "description": "...",
   "hashtags": ["#...", "#...", "#..."],
   "tags": ["...", "..."],
-  "scenes": [ {"narration": "...", "shots": [ {"kind": "ai", "prompt": "..."}, {"kind": "ai", "prompt": "..."}, {"kind": "stock", "query": "..."}, {"kind": "ai", "prompt": "..."} ]} ]
+  "scenes": [ {"narration": "..."} ]
 }
 """ % (CHANNEL_INFO, category, ", ".join(trending) if trending else "(none available)", "; ".join(past) if past else "(none yet)")
 
@@ -316,9 +303,14 @@ def pexels_clip(query, key, used, dest):
     return None
 
 
-def pixabay_clip(query, key, used, dest):
+_clip_dur = {}
+
+
+def pixabay_clip(query, key, used, dest, alt=None):
     words = query.split()
-    queries = [query, " ".join(words[:2]), words[-1] if words else "nature", "cinematic nature", "night sky"]
+    extra = ["abstract particles", "cinematic nature", "night sky stars", "clouds timelapse", "city night lights", "ocean waves"]
+    random.shuffle(extra)
+    queries = [query, alt, " ".join(words[:2]), words[-1] if words else "nature"] + extra
     done = set()
     for q in queries:
         if not q or q in done:
@@ -342,15 +334,16 @@ def pixabay_clip(query, key, used, dest):
             try:
                 download(pick["url"], dest)
                 used.add("pb%s" % v["id"])
+                _clip_dur[dest] = v.get("duration", 0)
                 return dest
             except Exception:
                 continue
     return None
 
 
-def stock_clip(query, keys, used, dest):
+def stock_clip(query, keys, used, dest, alt=None):
     if keys.get("PIXABAY_API_KEY"):
-        c = pixabay_clip(query, keys["PIXABAY_API_KEY"], used, dest)
+        c = pixabay_clip(query, keys["PIXABAY_API_KEY"], used, dest, alt)
         if c:
             return c
     if keys.get("PEXELS_API_KEY"):
@@ -473,21 +466,59 @@ def ai_image(prompt, dest, keys):
     return None
 
 
-def normalize_clip(path):
-    """Re-saves a stock clip in one clean, standard format (removes odd hidden tracks)."""
+def normalize_clip(path, start=0.0, length=7.0):
+    """Re-saves a stock clip in one clean, standard format, with a gentle shared colour look."""
     try:
         import imageio_ffmpeg
         exe = imageio_ffmpeg.get_ffmpeg_exe()
         out = path.replace(".mp4", "_clean.mp4")
-        cmd = [exe, "-y", "-loglevel", "error", "-i", path, "-map", "0:v:0", "-an", "-sn", "-dn", "-t", "9",
-               "-vf", "scale=%d:%d:force_original_aspect_ratio=increase,crop=%d:%d,fps=%d,setsar=1" % (W, H, W, H, FPS),
+        cmd = [exe, "-y", "-loglevel", "error"] + (["-ss", "%.2f" % start] if start else []) + ["-i", path,
+               "-map", "0:v:0", "-an", "-sn", "-dn", "-t", "%.1f" % length,
+               "-vf", "scale=%d:%d:force_original_aspect_ratio=increase,crop=%d:%d,fps=%d,setsar=1,eq=contrast=1.05:saturation=0.92:brightness=-0.02" % (W, H, W, H, FPS),
                "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p", out]
         subprocess.run(cmd, check=True, timeout=300, stdin=subprocess.DEVNULL)
         if os.path.exists(out) and os.path.getsize(out) > 1000:
+            try:
+                os.remove(path)
+            except Exception:
+                pass
             return out
     except Exception as e:
-        log("Could not clean a footage clip (%s). Using a plain background for that scene." % str(e)[:120])
+        log("Could not clean a footage clip (%s)." % str(e)[:120])
     return None
+
+
+def plan_visuals(lines, meta, keys):
+    """Asks the AI writer for one stock-video search for every subtitle line."""
+    numbered = "\n".join("%d. %s" % (i, l["text"]) for i, l in enumerate(lines))
+    prompt = """You are choosing real stock video clips for a science documentary titled "%s".
+Below are ALL the subtitle lines of the video, numbered in order. For EVERY line give search words for a free
+stock-video library so the clip directly shows what is being said at that moment.
+Rules:
+- "q": 2 or 3 simple, concrete, filmable English words (examples: "neurons firing", "night sky stars",
+  "ancient ruins", "hands typing keyboard", "ocean waves", "laboratory microscope"). No names of people or brands,
+  no abstract words.
+- "alt": a different, simpler 1-2 word backup search for the same idea.
+- Use variety: never the same "q" twice in a row, and no "q" more than twice in the whole video.
+- Prefer cinematic, realistic, atmospheric footage (space, nature, science, cities, hands, objects, people seen from behind).
+Return ONLY JSON: {"shots": [{"id": 0, "q": "...", "alt": "..."}]} with exactly one entry per numbered line.
+
+Lines:
+%s
+""" % (meta.get("title", ""), numbered)
+    out = {}
+    try:
+        data = gemini_json(prompt, keys)
+        for it in data.get("shots", []):
+            out[int(it.get("id"))] = (str(it.get("q") or "").strip(), str(it.get("alt") or "").strip())
+    except Exception as e:
+        log("Could not get the footage plan from the AI writer (%s). Using simple searches." % str(e)[:100])
+    for i, l in enumerate(lines):
+        if not out.get(i) or not out[i][0]:
+            ws = [re.sub(r"[^A-Za-z]", "", w).lower() for w in l["text"].split()]
+            ws = sorted([w for w in ws if len(w) >= 6], key=len, reverse=True)[:2]
+            out[i] = (" ".join(ws) or "cinematic nature", "nature")
+    return out
 
 
 def audio_length(path):
@@ -695,14 +726,9 @@ def build_video(scenes, music_path, out_path):
         narr = AudioFileClip(s["audio"])
         dur = narr.duration + 0.5
 
-        items = s.get("items") or []
-        n = max(1, s.get("n_shots", len(items) or 1))
-        shot_dur = dur / n
         parts = []
-        for j in range(n):
-            it = items[j % len(items)] if items else {"path": None, "kind": "video"}
-            reuse = bool(items) and j >= len(items)
-            parts.append(make_shot(it["path"], shot_dur, 4.0 if reuse else 0.0, it["kind"], j + idx))
+        for sh in s["shots"]:
+            parts.append(make_shot(sh.get("path"), max(0.3, sh["t1"] - sh["t0"]), sh.get("start", 0.0), "video", 0))
         c = concatenate_videoclips(parts, method="chain") if len(parts) > 1 else parts[0]
 
         subs = []
@@ -730,7 +756,6 @@ def build_video(scenes, music_path, out_path):
                 subs.append(ic)
 
         comp = CompositeVideoClip([c] + subs, size=(W, H)).with_duration(dur).with_audio(narr)
-        comp = comp.with_effects([vfx.FadeIn(0.3), vfx.FadeOut(0.3)])
         scene_clips.append(comp)
 
     video = concatenate_videoclips(scene_clips, method="chain")
@@ -826,16 +851,12 @@ def get_youtube(interactive=False):
     return build("youtube", "v3", credentials=creds)
 
 
-def upload(video_path, meta, flags=None, thumb=None):
-    from googleapiclient.http import MediaFileUpload
-    yt = get_youtube()
+def build_body(meta, flags=None, publish_at=None):
     hashtags = [h if h.startswith("#") else "#" + h for h in meta.get("hashtags", [])][:3]
     flags = flags or {}
     credits = []
     if flags.get("stock"):
-        credits.append("Some footage: Pixabay (pixabay.com)")
-    if flags.get("ai"):
-        credits.append("Some visuals: AI-generated")
+        credits.append("Footage: Pixabay (pixabay.com)")
     credits.append("Narration: AI-generated voice")
     desc = "%s\n\nSubscribe to The Thoughtful Unknown for a new video every day.\n\n%s\n\n%s" % (
         meta.get("description", "").strip(), " ".join(hashtags), "\n".join(credits))
@@ -846,11 +867,35 @@ def upload(video_path, meta, flags=None, thumb=None):
             break
         tags.append(tg)
         total += len(tg) + 1
-    body = {
+    status = {"privacyStatus": "public", "selfDeclaredMadeForKids": False}
+    if publish_at is not None:
+        status = {"privacyStatus": "private", "publishAt": publish_at.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                  "selfDeclaredMadeForKids": False}
+    return {
         "snippet": {"title": meta["title"][:100], "description": desc[:4900], "tags": tags,
                     "categoryId": "27", "defaultLanguage": "en", "defaultAudioLanguage": "en"},
-        "status": {"privacyStatus": "public", "selfDeclaredMadeForKids": False},
+        "status": status,
     }
+
+
+def next_publish_slot(keys):
+    """The next daily publish time (default 12:00 UTC = 6:00 PM Bangladesh), at least 20 minutes from now."""
+    hh, mm = 12, 0
+    try:
+        hh, mm = [int(x) for x in (keys.get("PUBLISH_AT_UTC") or "12:00").split(":")]
+    except Exception:
+        pass
+    now = datetime.datetime.now(datetime.timezone.utc)
+    slot = now.replace(hour=hh, minute=mm, second=0, microsecond=0)
+    if slot < now + datetime.timedelta(minutes=20):
+        slot += datetime.timedelta(days=1)
+    return slot
+
+
+def upload(video_path, meta, flags=None, thumb=None, publish_at=None):
+    from googleapiclient.http import MediaFileUpload
+    yt = get_youtube()
+    body = build_body(meta, flags, publish_at)
     last = None
     for attempt in range(3):
         try:
@@ -886,9 +931,15 @@ def main():
     no_upload = "--no-upload" in args
     history = load_history()
     today = datetime.date.today().isoformat()
-    if not no_upload and "--force" not in args and any(h.get("date") == today and h.get("video_id") for h in history):
-        log("A video was already published today. Nothing to do.")
-        return
+    slot = None if "--now" in args else next_publish_slot(keys)
+    if not no_upload and "--force" not in args:
+        if slot is None:
+            dup = any(h.get("date") == today and h.get("video_id") for h in history)
+        else:
+            dup = any(h.get("slot") == slot.strftime("%Y-%m-%dT%H:%M:%SZ") for h in history)
+        if dup:
+            log("A video is already made for this publish time. Nothing to do.")
+            return
 
     log("=== Starting today's video ===")
     log("Step 1/5: researching topic and writing the script...")
@@ -900,43 +951,56 @@ def main():
     with open(os.path.join(work, "script.json"), "w", encoding="utf-8") as f:
         json.dump(meta, f, indent=2, ensure_ascii=False)
 
-    log("Step 2/5: recording the voiceover and finding footage...")
-    used, scenes = set(), []
-    ai_left, flags = [46], {}
+    log("Step 2/5: recording the voiceover and planning the cuts...")
+    scenes, lines = [], []
     for i, s in enumerate(meta["scenes"]):
         text = " ".join(str(s["narration"]).split())
         audio = os.path.join(work, "voice_%02d.mp3" % i)
         word_times = make_voice(text, audio, keys)
-        dur = audio_length(audio) + 0.5
-        n = max(1, int(math.ceil(dur / MAX_SHOT)))
-        specs = s.get("shots") or [{"kind": "stock", "query": q} for q in (s.get("visual_queries") or ["nature"])]
-        items = []
-        for j in range(n):
-            spec = specs[j % len(specs)]
-            if not isinstance(spec, dict):
-                spec = {"kind": "stock", "query": str(spec)}
-            path, kind = None, "video"
-            if spec.get("kind") == "ai" and spec.get("prompt") and ai_left[0] > 0:
-                img = ai_image(str(spec["prompt"]), os.path.join(work, "ai_%02d_%d.jpg" % (i, j)), keys)
-                if img:
-                    path, kind = img, "image"
-                    ai_left[0] -= 1
-                    flags["ai"] = True
-                else:
-                    ai_left[0] = max(0, ai_left[0] - 1)
-            if path is None:
-                q = spec.get("query") or " ".join(str(spec.get("prompt", "nature")).split()[:3])
-                c = stock_clip(str(q), keys, used, os.path.join(work, "clip_%02d_%d.mp4" % (i, j)))
-                if c:
-                    c = normalize_clip(c)
-                if c:
-                    path, kind = c, "video"
-                    flags["stock"] = True
-            if path:
-                items.append({"path": path, "kind": kind})
-        if not items:
-            log("No usable visuals for scene %d, using a plain background." % (i + 1))
-        scenes.append({"audio": audio, "items": items, "n_shots": n, "text": text, "words": word_times})
+        narr_len = audio_length(audio)
+        dur = narr_len + 0.5
+        tokens = text.split()
+        times = token_times(tokens, word_times, narr_len)
+        shots = []
+        for ci, c in enumerate(make_chunks(tokens)):
+            st = 0.0 if ci == 0 else times[c[0]][0]
+            txt = " ".join(tokens[k] for k in c)
+            if shots and st - shots[-1]["t0"] < 0.8:
+                shots[-1]["text"] += " " + txt          # keep every cut at least 0.8 seconds
+            else:
+                shots.append({"t0": st, "text": txt})
+        for k, sh in enumerate(shots):
+            sh["t1"] = shots[k + 1]["t0"] if k + 1 < len(shots) else dur
+        if len(shots) > 1 and dur - shots[-1]["t0"] < 0.8:
+            shots[-2]["text"] += " " + shots[-1]["text"]
+            shots.pop()
+            shots[-1]["t1"] = dur
+        for k, sh in enumerate(shots):
+            lines.append({"scene": i, "k": k, "text": sh["text"]})
+        scenes.append({"audio": audio, "text": text, "words": word_times, "shots": shots})
+
+    log("Step 2/5 (continued): finding a real video clip for each of the %d subtitle changes..." % len(lines))
+    plan = plan_visuals(lines, meta, keys)
+    used, flags, last_ok = set(), {}, None
+    for n, li in enumerate(lines):
+        sh = scenes[li["scene"]]["shots"][li["k"]]
+        q, alt = plan[n]
+        dest = os.path.join(work, "clip_%03d.mp4" % n)
+        raw = stock_clip(q, keys, used, dest, alt or None)
+        path = None
+        if raw:
+            d = _clip_dur.get(dest, 0)
+            path = normalize_clip(raw, random.uniform(0, d - 8) if d >= 12 else 0.0)
+        if path:
+            flags["stock"] = True
+            last_ok = path
+            sh["path"], sh["start"] = path, 0.0
+        elif last_ok:
+            sh["path"], sh["start"] = last_ok, 3.0      # reuse another part of the last good clip
+        else:
+            sh["path"], sh["start"] = None, 0.0
+        if n % 10 == 0:
+            log("Footage %d of %d ready." % (n + 1, len(lines)))
 
     log("Step 3/5: making background music...")
     music = os.path.join(work, "music.wav")
@@ -954,10 +1018,9 @@ def main():
     log("Video ready: %s" % out)
     thumb = None
     try:
-        pool = [it for sc in scenes for it in sc["items"]]
-        pick = next((it for it in pool if it["kind"] == "image"), pool[0] if pool else None)
-        if pick:
-            thumb = make_thumbnail(pick["path"], pick["kind"], meta.get("thumbnail_text") or meta["title"], os.path.join(work, "thumbnail.jpg"))
+        pool = [sh for sc in scenes for sh in sc["shots"] if sh.get("path")]
+        if pool:
+            thumb = make_thumbnail(pool[0]["path"], "video", meta.get("thumbnail_text") or meta["title"], os.path.join(work, "thumbnail.jpg"))
     except Exception as e:
         log("Thumbnail could not be made (%s)." % str(e)[:100])
 
@@ -966,9 +1029,14 @@ def main():
         return
 
     log("Step 5/5: uploading to YouTube...")
-    vid = upload(out, meta, flags, thumb)
-    log("PUBLISHED: https://www.youtube.com/watch?v=%s" % vid)
-    history.append({"date": today, "title": meta["title"], "video_id": vid})
+    final_slot = None if "--now" in args else next_publish_slot(keys)
+    vid = upload(out, meta, flags, thumb, final_slot)
+    if final_slot is None:
+        log("PUBLISHED: https://www.youtube.com/watch?v=%s" % vid)
+    else:
+        log("UPLOADED and scheduled to go public at %s UTC: https://www.youtube.com/watch?v=%s" % (final_slot.strftime("%Y-%m-%d %H:%M"), vid))
+    history.append({"date": today, "title": meta["title"], "video_id": vid,
+                    "slot": final_slot.strftime("%Y-%m-%dT%H:%M:%SZ") if final_slot else ""})
     save_history(history)
 
     # tidy up: keep only the last 7 days of files

@@ -179,25 +179,46 @@ TODAY'S TASK: Choose ONE topic and write a complete video script.
 
 Rules:
 - Topic must be genuinely interesting, have strong curiosity pull, and be timeless or currently relevant.
-- Only use well-established facts. Never invent statistics, quotes or names. If something is a theory
-  or uncertain, say so honestly in the narration.
+- Only use well-established facts. Never invent statistics, quotes or names. Clearly separate what is
+  established scientific evidence ("scientists have measured...") from theories ("one leading theory
+  suggests...") and from speculation ("this is still only speculation"). Say which is which in the narration.
+- Narration style: calm, clear, professional English documentary storytelling. Natural pacing, simple
+  sentences, no exaggerated drama, no hype words, no shouting.
 - No politics, no tragedy for shock value, no medical or financial advice, nothing graphic.
 - Video length: about 3 minutes of narration = 12 scenes, each scene 2-3 sentences (35-45 words).
 - Scene 1 must be a strong hook that makes people curious. Last scene ends with one thoughtful question
   for the viewer and a short line inviting them to subscribe to The Thoughtful Unknown.
 - Narration is plain spoken English only: no stage directions, no emojis, no hashtags, no scene numbers.
-- For each scene give "visual_queries": a list of 3 different searches, each 2-3 simple English words,
-  for a free stock-video site (concrete, filmable things such as "ancient ruins", "night sky stars",
-  "brain scan", "foggy forest"). The pictures change every few seconds, so the 3 searches should show
-  3 different things that fit what is being said. Avoid names of people and brands.
+- VISUALS: for each scene give "shots": a list of exactly 3 pictures that change every few seconds.
+  The look of this channel: cinematic, realistic, high quality, a science-documentary atmosphere, with
+  atmospheric lighting. EVERY picture must directly show what the narration is saying at that moment. Never
+  use generic filler pictures. Each shot is either
+    {"kind": "ai", "prompt": "..."}   an AI-made picture (use for about 80 percent of the shots). Write the
+        prompt like a film director: subject, setting, camera angle, lighting, mood, colours, and scientific
+        details (for example "deep space nebula in violet and teal, a newborn star glowing at the centre,
+        wide anamorphic shot, soft volumetric light"). Realistic and scientifically accurate. No text or
+        letters, no cartoon or illustration look, avoid close-up faces, no real people, no brands.
+    {"kind": "stock", "query": "2-3 simple words"}   a real stock video, ONLY when real filmed footage is
+        clearly better than AI (for example "ocean waves", "city traffic night", "forest fog").
+- TITLE: very easy words (like a 12-year-old would say), 40-60 characters, makes people curious, puts the
+  main topic word near the start, honest (the video must deliver what the title promises). Good patterns:
+  "Why ...?", "What Really ...", "The Strange Truth About ...", "How ... Actually Works". No ALL CAPS words,
+  no emojis, no hard or rare words, no clickbait lies.
+- THUMBNAIL TEXT: 2-4 very short, powerful words that go with the title (example: "WHY WE DREAM").
+- SEO: the description's FIRST sentence must contain the main keyword phrase people would search for and
+  must hook the viewer (it shows in search results). Then 2-3 short paragraphs saying what the viewer will
+  learn, using natural related keywords. About 120-200 words, no keyword stuffing. "tags" must be 12-15 items
+  mixing the main keyword, related search phrases, and broad channel topics (all lowercase, no # sign).
+  "hashtags" must be exactly 3 (the first is the main topic).
 
 Return ONLY JSON in exactly this shape:
 {
-  "title": "catchy but honest title, max 70 characters",
-  "description": "2-3 sentence YouTube description",
-  "hashtags": ["#ThoughtfulUnknown", "#...", "#...", "#..."],
-  "tags": ["keyword one", "keyword two", "..."],
-  "scenes": [ {"narration": "...", "visual_queries": ["...", "...", "..."]} ]
+  "title": "...",
+  "thumbnail_text": "...",
+  "description": "...",
+  "hashtags": ["#...", "#...", "#..."],
+  "tags": ["...", "..."],
+  "scenes": [ {"narration": "...", "shots": [ {"kind": "ai", "prompt": "..."}, {"kind": "stock", "query": "..."}, {"kind": "ai", "prompt": "..."} ]} ]
 }
 """ % (CHANNEL_INFO, category, ", ".join(trending) if trending else "(none available)", "; ".join(past) if past else "(none yet)")
 
@@ -217,17 +238,29 @@ Return ONLY JSON in exactly this shape:
 # ---------------------------------------------------------------- step 3: voice, footage, music
 async def _tts(text, voice, rate, path):
     import edge_tts
-    await edge_tts.Communicate(text, voice, rate=rate).save(path)
+    try:
+        comm = edge_tts.Communicate(text, voice, rate=rate, boundary="WordBoundary")
+    except TypeError:
+        comm = edge_tts.Communicate(text, voice, rate=rate)
+    words = []
+    with open(path, "wb") as f:
+        async for ch in comm.stream():
+            if ch["type"] == "audio":
+                f.write(ch["data"])
+            elif ch["type"] == "WordBoundary":
+                words.append((ch["offset"] / 1e7, (ch["offset"] + ch["duration"]) / 1e7))
+    return words
 
 
 def make_voice(text, path, keys):
+    """Records the narration. Returns a list of (start, end) seconds for each spoken word (may be empty)."""
     voice = keys.get("VOICE") or "en-US-AndrewNeural"
     err = None
     for attempt in range(4):
         try:
-            asyncio.run(_tts(text, voice, "-4%", path))
+            words = asyncio.run(_tts(text, voice, "-4%", path))
             if os.path.exists(path) and os.path.getsize(path) > 1000:
-                return
+                return words
         except Exception as e:
             err = e
             time.sleep(4)
@@ -316,6 +349,41 @@ def stock_clip(query, keys, used, dest):
     return None
 
 
+_last_ai = [0.0]
+
+
+def ai_image(prompt, dest, keys):
+    """Makes one AI picture (free Pollinations service). Returns file path or None."""
+    from urllib.parse import quote
+    style = ", photorealistic cinematic science documentary still, shot on a 35mm lens, atmospheric volumetric lighting, ultra detailed, scientifically accurate, realistic textures, no cartoon, no illustration, no text, no letters, no watermark"
+    full = (prompt.strip() + style)[:700]
+    key = (keys.get("POLLINATIONS_API_KEY") or "").strip()
+    gap = 4 if key else 17   # anonymous use is limited to about 1 picture per 15 seconds
+    for attempt in range(3):
+        wait = gap - (time.time() - _last_ai[0])
+        if wait > 0:
+            time.sleep(wait)
+        _last_ai[0] = time.time()
+        seed = random.randint(1, 999999)
+        if key:
+            url = "https://gen.pollinations.ai/image/%s?width=1600&height=900&seed=%d&nologo=true&key=%s" % (quote(full), seed, key)
+        else:
+            url = "https://image.pollinations.ai/prompt/%s?width=1600&height=900&seed=%d&nologo=true&model=flux" % (quote(full), seed)
+        try:
+            r = requests.get(url, timeout=150)
+            if r.status_code == 200 and "image" in r.headers.get("content-type", "") and len(r.content) > 20000:
+                with open(dest, "wb") as f:
+                    f.write(r.content)
+                from PIL import Image
+                Image.open(dest).verify()
+                return dest
+            log("AI picture attempt %d failed (status %s)." % (attempt + 1, r.status_code))
+        except Exception as e:
+            log("AI picture attempt %d failed (%s)." % (attempt + 1, str(e)[:100]))
+        time.sleep(5)
+    return None
+
+
 def normalize_clip(path):
     """Re-saves a stock clip in one clean, standard format (removes odd hidden tracks)."""
     try:
@@ -388,17 +456,132 @@ def find_font():
     return None
 
 
-def chunk_words(text, n=5):
-    words = text.split()
-    chunks = [" ".join(words[i:i + n]) for i in range(0, len(words), n)]
-    if len(chunks) > 1 and len(chunks[-1].split()) < 3:
-        chunks[-2] += " " + chunks.pop()
+_sub_font = [None]
+
+
+def find_sub_font():
+    """The reference video uses the Inter font (semi-bold). Finds it, or installs it on the cloud machine."""
+    import glob
+    if _sub_font[0]:
+        return _sub_font[0]
+    def search():
+        for pat in ("/usr/share/fonts/**/Inter-SemiBold.*", "/usr/share/fonts/**/Inter-Bold.*",
+                    "/usr/share/fonts/**/Inter*SemiBold*", "fonts/Inter-SemiBold.*", "fonts/Inter-Bold.*"):
+            for f in glob.glob(pat, recursive=True):
+                if f.lower().endswith((".otf", ".ttf")):
+                    return f
+        return None
+    f = search()
+    if not f and sys.platform.startswith("linux"):
+        try:
+            subprocess.run(["sudo", "-n", "apt-get", "install", "-y", "fonts-inter"], timeout=180,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
+            f = search()
+        except Exception:
+            f = None
+    _sub_font[0] = f or find_font()
+    log("Subtitle font: %s" % _sub_font[0])
+    return _sub_font[0]
+
+
+SUB_FONT_SIZE = 32          # at 1280x720, same proportion as the reference video
+SUB_BOX = (10, 5, 10, 5)    # (not used directly: see sub_image)
+SUB_HILITE = (255, 194, 75)
+SUB_BG = (9, 13, 19, 232)
+
+
+def sub_image(words, hi):
+    """One subtitle: white text on a dark rounded box, one yellow highlighted word (like the reference video)."""
+    from PIL import Image, ImageDraw, ImageFont
+    import numpy as np
+    S = 2   # draw at double size, then shrink, for smooth edges
+    font = ImageFont.truetype(find_sub_font(), SUB_FONT_SIZE * S)
+    space = font.getlength(" ")
+    widths = [font.getlength(w) for w in words]
+    text_w = sum(widths) + space * (len(words) - 1)
+    padx, pady = 9 * S, 15 * S
+    asc, desc = font.getmetrics()
+    box_w, box_h = int(text_w + 2 * padx), int(asc + desc + 2 * pady)
+    img = Image.new("RGBA", (box_w, box_h), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    d.rounded_rectangle([0, 0, box_w - 1, box_h - 1], radius=6 * S, fill=SUB_BG)
+    x = padx
+    for k, w in enumerate(words):
+        d.text((x, pady), w, font=font, fill=SUB_HILITE if k == hi else (255, 255, 255))
+        x += widths[k] + space
+    img = img.resize((max(1, box_w // S), max(1, box_h // S)), Image.LANCZOS)
+    return np.array(img)
+
+
+def pick_highlight(words):
+    best, bl = None, 0
+    for k, w in enumerate(words):
+        core = re.sub(r"[^A-Za-z0-9]", "", w)
+        if len(core) >= 6 and len(core) > bl:
+            best, bl = k, len(core)
+    return best
+
+
+def make_chunks(tokens, n=5):
+    """Splits words into short subtitle lines (about 5 words, breaking at natural pauses)."""
+    chunks, cur = [], []
+    for i, w in enumerate(tokens):
+        cur.append(i)
+        end_sentence = w.rstrip("\"')").endswith((".", "?", "!"))
+        end_comma = w.rstrip("\"')").endswith((",", ";", ":"))
+        if len(cur) >= n or (end_sentence and len(cur) >= 3) or (end_comma and len(cur) >= 4):
+            chunks.append(cur)
+            cur = []
+    if cur:
+        if chunks and len(cur) < 3 and len(chunks[-1]) + len(cur) <= 7:
+            chunks[-1] += cur
+        else:
+            chunks.append(cur)
     return chunks
 
 
-def make_shot(path, dur, start=0.0):
-    from moviepy import VideoFileClip, ColorClip, concatenate_videoclips
-    if path:
+def token_times(tokens, word_times, total):
+    """Start/end second for every word of the narration (real timing from the voice when we have it)."""
+    nt = len(tokens)
+    if word_times and len(word_times) >= 2:
+        nb = len(word_times)
+        out = []
+        for i in range(nt):
+            j = i if nb == nt else int(round(i * (nb - 1) / max(1, nt - 1)))
+            out.append(word_times[j])
+        return out
+    lens = [len(w) + 1 for w in tokens]
+    tot = float(sum(lens)) or 1.0
+    t, span, out = 0.1, max(0.5, total - 0.1), []
+    for l in lens:
+        d = span * l / tot
+        out.append((t, t + d))
+        t += d
+    return out
+
+
+def make_shot(path, dur, start=0.0, kind="video", idx=0):
+    from moviepy import VideoFileClip, ImageClip, CompositeVideoClip, ColorClip, concatenate_videoclips
+    if path and kind == "image":
+        try:
+            base = ImageClip(path)
+            move = idx % 4
+            if move in (0, 1):
+                img = base.resized((W, H)).with_duration(dur)
+                f = (lambda t: 1.0 + 0.09 * t / dur) if move == 0 else (lambda t: 1.09 - 0.09 * t / dur)
+                layer = img.resized(f).with_position("center")
+            else:
+                bw, bh = int(W * 1.14), int(H * 1.14)
+                img = base.resized((bw, bh)).with_duration(dur)
+                ox, oy = bw - W, bh - H
+                if move == 2:
+                    layer = img.with_position(lambda t: (-int(ox * t / dur), -oy // 2))
+                else:
+                    layer = img.with_position(lambda t: (-int(ox * (1 - t / dur)), -oy // 2))
+            return CompositeVideoClip([layer], size=(W, H)).with_duration(dur)
+        except Exception as e:
+            log("An AI picture could not be used (%s). Using a plain background." % str(e)[:100])
+    elif path:
         try:
             c = VideoFileClip(path).without_audio()
             c = c.resized(max(W / c.w, H / c.h))
@@ -415,7 +598,7 @@ def make_shot(path, dur, start=0.0):
 
 def build_video(scenes, music_path, out_path):
     """scenes = list of dicts: audio (mp3 path), clip (mp4 path or None), text (narration)."""
-    from moviepy import (VideoFileClip, AudioFileClip, TextClip, CompositeVideoClip, ColorClip,
+    from moviepy import (VideoFileClip, AudioFileClip, ImageClip, CompositeVideoClip, ColorClip,
                          concatenate_videoclips, CompositeAudioClip, vfx, afx)
     font = find_font()
     scene_clips = []
@@ -423,29 +606,34 @@ def build_video(scenes, music_path, out_path):
         narr = AudioFileClip(s["audio"])
         dur = narr.duration + 0.5
 
-        n = s.get("shots", 1)
-        clips = s.get("clips") or ([s["clip"]] if s.get("clip") else [])
+        items = s.get("items") or []
+        n = max(1, s.get("n_shots", len(items) or 1))
         shot_dur = dur / n
         parts = []
         for j in range(n):
-            path = clips[j % len(clips)] if clips else None
-            reuse = bool(clips) and j >= len(clips)
-            parts.append(make_shot(path, shot_dur, 4.0 if reuse else 0.0))
+            it = items[j % len(items)] if items else {"path": None, "kind": "video"}
+            reuse = bool(items) and j >= len(items)
+            parts.append(make_shot(it["path"], shot_dur, 4.0 if reuse else 0.0, it["kind"], j + idx))
         c = concatenate_videoclips(parts, method="chain") if len(parts) > 1 else parts[0]
 
         subs = []
-        chunks = chunk_words(s["text"])
-        weights = [len(x) for x in chunks]
-        total = float(sum(weights)) or 1.0
-        t = 0.1
-        span = narr.duration - 0.1
-        for ch, wgt in zip(chunks, weights):
-            d = span * wgt / total
-            tc = TextClip(font=font, text=ch, font_size=46, color="white",
-                          method="caption", size=(1100, 120), text_align="center")
-            tc = tc.with_start(t).with_duration(max(d, 0.3)).with_position(("center", 560))
-            subs.append(tc)
-            t += d
+        tokens = s["text"].split()
+        times = token_times(tokens, s.get("words"), narr.duration)
+        chunks = make_chunks(tokens)
+        for ci, idxs in enumerate(chunks):
+            words = [tokens[k] for k in idxs]
+            st = times[idxs[0]][0]
+            nxt = times[chunks[ci + 1][0]][0] if ci + 1 < len(chunks) else None
+            en = times[idxs[-1]][1] + 0.15
+            if nxt is not None and nxt - en < 0.5:
+                en = nxt
+            en = min(en, dur)
+            if en - st < 0.25:
+                en = st + 0.25
+            arr = sub_image(words, pick_highlight(words))
+            ic = ImageClip(arr).with_start(st).with_duration(en - st)
+            ic = ic.with_position(("center", 580 - arr.shape[0] // 2))
+            subs.append(ic)
 
         comp = CompositeVideoClip([c] + subs, size=(W, H)).with_duration(dur).with_audio(narr)
         comp = comp.with_effects([vfx.FadeIn(0.3), vfx.FadeOut(0.3)])
@@ -455,12 +643,59 @@ def build_video(scenes, music_path, out_path):
     music = AudioFileClip(music_path)
     if music.duration > video.duration:
         music = music.subclipped(0, video.duration)
+    elif music.duration < video.duration:
+        music = music.with_effects([afx.AudioLoop(duration=video.duration)])
     music = music.with_volume_scaled(0.12).with_effects([afx.AudioFadeIn(2), afx.AudioFadeOut(3)])
     video = video.with_audio(CompositeAudioClip([video.audio, music]))
     video.write_videofile(out_path, fps=FPS, codec="libx264", audio_codec="aac", preset="veryfast",
                           threads=os.cpu_count() or 2, logger=None,
                           ffmpeg_params=["-pix_fmt", "yuv420p", "-movflags", "+faststart"])
     video.close()
+
+
+def make_thumbnail(source, kind, text, out_path):
+    """Makes a simple 1280x720 thumbnail: a frame from the video, darkened on the left, with big words."""
+    import imageio_ffmpeg
+    from PIL import Image, ImageDraw, ImageFont
+    font_path = find_font()
+    if not font_path:
+        return None
+    frame = out_path.replace(".jpg", "_frame.png")
+    if kind == "image":
+        frame = source
+    else:
+        subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(), "-y", "-loglevel", "error", "-ss", "1", "-i", source,
+                        "-frames:v", "1", frame], check=True, timeout=120, stdin=subprocess.DEVNULL)
+    im = Image.open(frame).convert("RGB").resize((W, H))
+    overlay = Image.new("RGBA", im.size, (0, 0, 0, 0))
+    d = ImageDraw.Draw(overlay)
+    for x in range(W):
+        d.line([(x, 0), (x, H)], fill=(0, 0, 0, int(190 * max(0.0, 1 - x / 950.0))))
+    im = Image.alpha_composite(im.convert("RGBA"), overlay).convert("RGB")
+    draw = ImageDraw.Draw(im)
+    font = ImageFont.truetype(font_path, 120)
+    lines, cur = [], ""
+    for w in str(text).upper().split():
+        t = (cur + " " + w).strip()
+        if draw.textlength(t, font=font) > 760 and cur:
+            lines.append(cur)
+            cur = w
+        else:
+            cur = t
+    if cur:
+        lines.append(cur)
+    lines = lines[:3]
+    y = (H - len(lines) * 135) // 2
+    for k, line in enumerate(lines):
+        draw.text((70, y), line, font=font, fill=(255, 214, 0) if k == len(lines) - 1 else (255, 255, 255))
+        y += 135
+    im.save(out_path, "JPEG", quality=90)
+    if kind != "image":
+        try:
+            os.remove(frame)
+        except Exception:
+            pass
+    return out_path
 
 
 # ---------------------------------------------------------------- step 5: YouTube
@@ -497,11 +732,19 @@ def get_youtube(interactive=False):
     return build("youtube", "v3", credentials=creds)
 
 
-def upload(video_path, meta):
+def upload(video_path, meta, flags=None, thumb=None):
     from googleapiclient.http import MediaFileUpload
     yt = get_youtube()
-    hashtags = [h if h.startswith("#") else "#" + h for h in meta.get("hashtags", [])][:5]
-    desc = "%s\n\n%s\n\nFootage: Pixabay (pixabay.com)\nNarration: AI-generated voice" % (meta.get("description", ""), " ".join(hashtags))
+    hashtags = [h if h.startswith("#") else "#" + h for h in meta.get("hashtags", [])][:3]
+    flags = flags or {}
+    credits = []
+    if flags.get("stock"):
+        credits.append("Some footage: Pixabay (pixabay.com)")
+    if flags.get("ai"):
+        credits.append("Some visuals: AI-generated")
+    credits.append("Narration: AI-generated voice")
+    desc = "%s\n\nSubscribe to The Thoughtful Unknown for a new video every day.\n\n%s\n\n%s" % (
+        meta.get("description", "").strip(), " ".join(hashtags), "\n".join(credits))
     tags, total = [], 0
     for tg in meta.get("tags", []) + [h.lstrip("#") for h in hashtags]:
         tg = str(tg)[:50]
@@ -522,7 +765,14 @@ def upload(video_path, meta):
             resp = None
             while resp is None:
                 _, resp = req.next_chunk()
-            return resp["id"]
+            vid = resp["id"]
+            if thumb:
+                try:
+                    yt.thumbnails().set(videoId=vid, media_body=MediaFileUpload(thumb, mimetype="image/jpeg")).execute()
+                    log("Custom thumbnail added.")
+                except Exception as e:
+                    log("Thumbnail was not accepted (%s). If needed, verify your channel at youtube.com/verify." % str(e)[:120])
+            return vid
         except Exception as e:
             last = e
             log("Upload attempt %d failed: %s" % (attempt + 1, e))
@@ -558,42 +808,71 @@ def main():
 
     log("Step 2/5: recording the voiceover and finding footage...")
     used, scenes = set(), []
+    ai_left, flags = [14], {}
     for i, s in enumerate(meta["scenes"]):
         text = " ".join(str(s["narration"]).split())
         audio = os.path.join(work, "voice_%02d.mp3" % i)
-        make_voice(text, audio, keys)
+        word_times = make_voice(text, audio, keys)
         dur = audio_length(audio) + 0.5
         n = max(1, int(math.ceil(dur / MAX_SHOT)))
-        queries = s.get("visual_queries") or s.get("visual_query") or ["nature"]
-        if isinstance(queries, str):
-            queries = [queries]
-        clips = []
+        specs = s.get("shots") or [{"kind": "stock", "query": q} for q in (s.get("visual_queries") or ["nature"])]
+        items = []
         for j in range(n):
-            q = str(queries[j % len(queries)])
-            c = stock_clip(q, keys, used, os.path.join(work, "clip_%02d_%d.mp4" % (i, j)))
-            if c:
-                c = normalize_clip(c)
-            if c:
-                clips.append(c)
-        if not clips:
-            log("No usable footage for scene %d, using a plain background." % (i + 1))
-        scenes.append({"audio": audio, "clips": clips, "shots": n, "text": text})
+            spec = specs[j % len(specs)]
+            if not isinstance(spec, dict):
+                spec = {"kind": "stock", "query": str(spec)}
+            path, kind = None, "video"
+            if spec.get("kind") == "ai" and spec.get("prompt") and ai_left[0] > 0:
+                img = ai_image(str(spec["prompt"]), os.path.join(work, "ai_%02d_%d.jpg" % (i, j)), keys)
+                if img:
+                    path, kind = img, "image"
+                    ai_left[0] -= 1
+                    flags["ai"] = True
+                else:
+                    ai_left[0] = max(0, ai_left[0] - 1)
+            if path is None:
+                q = spec.get("query") or " ".join(str(spec.get("prompt", "nature")).split()[:3])
+                c = stock_clip(str(q), keys, used, os.path.join(work, "clip_%02d_%d.mp4" % (i, j)))
+                if c:
+                    c = normalize_clip(c)
+                if c:
+                    path, kind = c, "video"
+                    flags["stock"] = True
+            if path:
+                items.append({"path": path, "kind": kind})
+        if not items:
+            log("No usable visuals for scene %d, using a plain background." % (i + 1))
+        scenes.append({"audio": audio, "items": items, "n_shots": n, "text": text, "words": word_times})
 
     log("Step 3/5: making background music...")
     music = os.path.join(work, "music.wav")
-    make_music(music, 60 * 6)
+    import glob
+    own_tracks = [f for ext in ("mp3", "wav", "m4a", "ogg") for f in glob.glob(os.path.join(HERE, "music", "*." + ext))]
+    if own_tracks:
+        music = random.choice(own_tracks)
+        log("Using your music file: %s" % os.path.basename(music))
+    else:
+        make_music(music, 60 * 6)
 
     log("Step 4/5: editing the final video (this can take 10-30 minutes)...")
     out = os.path.join(work, "final_video.mp4")
     build_video(scenes, music, out)
     log("Video ready: %s" % out)
+    thumb = None
+    try:
+        pool = [it for sc in scenes for it in sc["items"]]
+        pick = next((it for it in pool if it["kind"] == "image"), pool[0] if pool else None)
+        if pick:
+            thumb = make_thumbnail(pick["path"], pick["kind"], meta.get("thumbnail_text") or meta["title"], os.path.join(work, "thumbnail.jpg"))
+    except Exception as e:
+        log("Thumbnail could not be made (%s)." % str(e)[:100])
 
     if no_upload:
         log("Test mode: NOT uploading. Open the video from the 'videos' folder to check it.")
         return
 
     log("Step 5/5: uploading to YouTube...")
-    vid = upload(out, meta)
+    vid = upload(out, meta, flags, thumb)
     log("PUBLISHED: https://www.youtube.com/watch?v=%s" % vid)
     history.append({"date": today, "title": meta["title"], "video_id": vid})
     save_history(history)

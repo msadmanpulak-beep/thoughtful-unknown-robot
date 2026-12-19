@@ -13,7 +13,7 @@ except Exception:
     pass
 
 W, H, FPS = 1280, 720, 24
-MAX_SHOT = 8.0   # no picture stays on screen longer than this many seconds
+MAX_SHOT = 5.0   # no picture stays on screen longer than this many seconds
 SCOPES = ["https://www.googleapis.com/auth/youtube.upload"]
 
 CHANNEL_INFO = """
@@ -59,7 +59,7 @@ def load_keys():
                     continue
                 k, v = line.split("=", 1)
                 keys[k.strip()] = v.strip().strip('"').strip("'")
-    for k in ("GEMINI_API_KEY", "PIXABAY_API_KEY", "PEXELS_API_KEY", "VOICE", "GEMINI_MODEL"):
+    for k in ("GEMINI_API_KEY", "PIXABAY_API_KEY", "PEXELS_API_KEY", "POLLINATIONS_API_KEY", "VOICE", "GEMINI_MODEL"):
         if os.environ.get(k):
             keys[k] = os.environ[k].strip()
     if not keys.get("GEMINI_API_KEY") or "PASTE" in keys["GEMINI_API_KEY"]:
@@ -189,7 +189,7 @@ Rules:
 - Scene 1 must be a strong hook that makes people curious. Last scene ends with one thoughtful question
   for the viewer and a short line inviting them to subscribe to The Thoughtful Unknown.
 - Narration is plain spoken English only: no stage directions, no emojis, no hashtags, no scene numbers.
-- VISUALS: for each scene give "shots": a list of exactly 3 pictures that change every few seconds.
+- VISUALS: for each scene give "shots": a list of exactly 4 pictures that change every few seconds.
   The look of this channel: cinematic, realistic, high quality, a science-documentary atmosphere, with
   atmospheric lighting. EVERY picture must directly show what the narration is saying at that moment. Never
   use generic filler pictures. Each shot is either
@@ -211,6 +211,15 @@ Rules:
   mixing the main keyword, related search phrases, and broad channel topics (all lowercase, no # sign).
   "hashtags" must be exactly 3 (the first is the main topic).
 
+STYLE EXAMPLE (copy the quality, tone and format, NEVER the topic): a good opening scene looks like
+  narration: "Think of a simple action, like lifting your hand. You feel completely in control, choosing the exact
+  moment to move. But modern neuroscience reveals a startling puzzle: your brain may have already started the
+  action before you even felt the urge."
+  shots: "Cinematic close-up of a human hand resting quietly on a dark polished wooden table, warm side lighting,
+  soft atmospheric dust motes, 35mm film still" / "Abstract visualization of glowing synaptic pathways branching
+  across a translucent human cortex, deep indigo and violet ambient lighting, shallow depth of field".
+  A good title: "Why Your Brain Makes Decisions Before You Do". Good thumbnail text: "WHO DECIDES?".
+
 Return ONLY JSON in exactly this shape:
 {
   "title": "...",
@@ -218,7 +227,7 @@ Return ONLY JSON in exactly this shape:
   "description": "...",
   "hashtags": ["#...", "#...", "#..."],
   "tags": ["...", "..."],
-  "scenes": [ {"narration": "...", "shots": [ {"kind": "ai", "prompt": "..."}, {"kind": "stock", "query": "..."}, {"kind": "ai", "prompt": "..."} ]} ]
+  "scenes": [ {"narration": "...", "shots": [ {"kind": "ai", "prompt": "..."}, {"kind": "ai", "prompt": "..."}, {"kind": "stock", "query": "..."}, {"kind": "ai", "prompt": "..."} ]} ]
 }
 """ % (CHANNEL_INFO, category, ", ".join(trending) if trending else "(none available)", "; ".join(past) if past else "(none yet)")
 
@@ -350,37 +359,117 @@ def stock_clip(query, keys, used, dest):
 
 
 _last_ai = [0.0]
+_gem_img = {"models": None, "dead": False}
+AI_STYLE = (", photorealistic cinematic science documentary still, shot on a 35mm lens, atmospheric volumetric lighting, "
+            "ultra detailed, scientifically accurate, realistic textures, no cartoon, no illustration, no text, no letters, no watermark")
 
 
-def ai_image(prompt, dest, keys):
-    """Makes one AI picture (free Pollinations service). Returns file path or None."""
+def finalize_image(path):
+    """Crops to 16:9 (never stretches) and saves a clean 1600x900 picture."""
+    from PIL import Image
+    im = Image.open(path).convert("RGB")
+    w, h = im.size
+    target = 16 / 9.0
+    if w / float(h) > target:
+        nw = int(h * target)
+        im = im.crop(((w - nw) // 2, 0, (w - nw) // 2 + nw, h))
+    else:
+        nh = int(w / target)
+        im = im.crop((0, (h - nh) // 2, w, (h - nh) // 2 + nh))
+    im = im.resize((1600, 900), Image.LANCZOS)
+    im.save(path, "JPEG", quality=92)
+    return path
+
+
+def pollinations_image(prompt, dest, keys):
+    """Only used with your free Pollinations key, because pictures made without a key carry a watermark."""
     from urllib.parse import quote
-    style = ", photorealistic cinematic science documentary still, shot on a 35mm lens, atmospheric volumetric lighting, ultra detailed, scientifically accurate, realistic textures, no cartoon, no illustration, no text, no letters, no watermark"
-    full = (prompt.strip() + style)[:700]
     key = (keys.get("POLLINATIONS_API_KEY") or "").strip()
-    gap = 4 if key else 17   # anonymous use is limited to about 1 picture per 15 seconds
-    for attempt in range(3):
-        wait = gap - (time.time() - _last_ai[0])
+    if not key:
+        return None
+    full = (prompt.strip() + AI_STYLE)[:700]
+    for attempt in range(2):
+        wait = 4 - (time.time() - _last_ai[0])
         if wait > 0:
             time.sleep(wait)
         _last_ai[0] = time.time()
-        seed = random.randint(1, 999999)
-        if key:
-            url = "https://gen.pollinations.ai/image/%s?width=1600&height=900&seed=%d&nologo=true&key=%s" % (quote(full), seed, key)
-        else:
-            url = "https://image.pollinations.ai/prompt/%s?width=1600&height=900&seed=%d&nologo=true&model=flux" % (quote(full), seed)
+        url = "https://gen.pollinations.ai/image/%s?width=1600&height=900&seed=%d&nologo=true&key=%s" % (
+            quote(full), random.randint(1, 999999), key)
         try:
             r = requests.get(url, timeout=150)
             if r.status_code == 200 and "image" in r.headers.get("content-type", "") and len(r.content) > 20000:
                 with open(dest, "wb") as f:
                     f.write(r.content)
-                from PIL import Image
-                Image.open(dest).verify()
-                return dest
-            log("AI picture attempt %d failed (status %s)." % (attempt + 1, r.status_code))
+                return finalize_image(dest)
+            log("Pollinations picture failed (status %s)." % r.status_code)
         except Exception as e:
-            log("AI picture attempt %d failed (%s)." % (attempt + 1, str(e)[:100]))
-        time.sleep(5)
+            log("Pollinations picture failed (%s)." % str(e)[:100])
+        time.sleep(4)
+    return None
+
+
+def gemini_image(prompt, dest, keys):
+    """Tries Google's own AI picture model with your Gemini key. Turns itself off if your free plan has no access."""
+    import base64
+    if _gem_img["dead"]:
+        return None
+    base = "https://generativelanguage.googleapis.com/v1beta/models"
+    if _gem_img["models"] is None:
+        names = []
+        try:
+            r = requests.get(base, params={"key": keys["GEMINI_API_KEY"], "pageSize": 200}, timeout=60)
+            if r.status_code == 200:
+                for m in r.json().get("models", []):
+                    n = m.get("name", "").replace("models/", "")
+                    if "image" in n.lower() and "imagen" not in n.lower() and "generateContent" in m.get("supportedGenerationMethods", []):
+                        names.append(n)
+        except Exception:
+            pass
+        names.sort(key=lambda n: ("preview" in n or "exp" in n, n))
+        _gem_img["models"] = names[:2]
+        log("Gemini picture models found: %s" % (", ".join(_gem_img["models"]) or "none"))
+    full = "Create a photorealistic 16:9 widescreen image. " + prompt.strip() + AI_STYLE
+    for m in _gem_img["models"]:
+        for cfg in ({"responseModalities": ["IMAGE"], "imageConfig": {"aspectRatio": "16:9"}}, {"responseModalities": ["TEXT", "IMAGE"]}):
+            wait = 6 - (time.time() - _last_ai[0])
+            if wait > 0:
+                time.sleep(wait)
+            _last_ai[0] = time.time()
+            try:
+                r = requests.post("%s/%s:generateContent" % (base, m), params={"key": keys["GEMINI_API_KEY"]},
+                                  json={"contents": [{"parts": [{"text": full}]}], "generationConfig": cfg}, timeout=180)
+            except Exception as e:
+                log("Gemini picture error (%s)." % str(e)[:80])
+                continue
+            if r.status_code == 200:
+                try:
+                    for part in r.json()["candidates"][0]["content"]["parts"]:
+                        inline = part.get("inlineData") or part.get("inline_data")
+                        if inline and inline.get("data"):
+                            with open(dest, "wb") as f:
+                                f.write(base64.b64decode(inline["data"]))
+                            return finalize_image(dest)
+                except Exception as e:
+                    log("Gemini picture could not be read (%s)." % str(e)[:80])
+                continue
+            if r.status_code in (403, 429) or "quota" in r.text.lower():
+                log("Gemini pictures are not available on your free plan (%s). Turning them off for this run." % r.status_code)
+                _gem_img["dead"] = True
+                return None
+    _gem_img["dead"] = True
+    return None
+
+
+def ai_image(prompt, dest, keys):
+    """Makes one AI picture with NO watermark. Returns the file path, or None (then stock footage is used)."""
+    for fn in (pollinations_image, gemini_image):
+        try:
+            out = fn(prompt, dest, keys)
+        except Exception as e:
+            log("AI picture helper problem (%s)." % str(e)[:100])
+            out = None
+        if out:
+            return out
     return None
 
 
@@ -630,10 +719,15 @@ def build_video(scenes, music_path, out_path):
             en = min(en, dur)
             if en - st < 0.25:
                 en = st + 0.25
-            arr = sub_image(words, pick_highlight(words))
-            ic = ImageClip(arr).with_start(st).with_duration(en - st)
-            ic = ic.with_position(("center", 580 - arr.shape[0] // 2))
-            subs.append(ic)
+            for wi, k in enumerate(idxs):
+                ws = st if wi == 0 else times[k][0]
+                we = times[idxs[wi + 1]][0] if wi + 1 < len(idxs) else en
+                if we - ws < 0.08:
+                    we = ws + 0.08
+                arr = sub_image(words, wi)
+                ic = ImageClip(arr).with_start(ws).with_duration(we - ws)
+                ic = ic.with_position(("center", 580 - arr.shape[0] // 2))
+                subs.append(ic)
 
         comp = CompositeVideoClip([c] + subs, size=(W, H)).with_duration(dur).with_audio(narr)
         comp = comp.with_effects([vfx.FadeIn(0.3), vfx.FadeOut(0.3)])
@@ -808,7 +902,7 @@ def main():
 
     log("Step 2/5: recording the voiceover and finding footage...")
     used, scenes = set(), []
-    ai_left, flags = [14], {}
+    ai_left, flags = [46], {}
     for i, s in enumerate(meta["scenes"]):
         text = " ".join(str(s["narration"]).split())
         audio = os.path.join(work, "voice_%02d.mp3" % i)

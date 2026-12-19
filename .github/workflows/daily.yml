@@ -49,7 +49,10 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: test-video
-          path: videos/*/final_video.mp4
+          path: |
+            videos/*/final_video.mp4
+            videos/*/thumbnail.jpg
+            videos/*/script.json
           retention-days: 3
 
       - name: Remember what was published

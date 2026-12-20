@@ -13,6 +13,10 @@ except Exception:
     pass
 
 W, H, FPS = 1280, 720, 24
+SUB_Y = 580            # vertical centre of the subtitle box
+CHUNK_WORDS = 5        # words per subtitle line
+ASPECT = "16:9"        # shape of AI pictures
+IMG_W, IMG_H = 1600, 900
 MAX_SHOT = 5.0   # no picture stays on screen longer than this many seconds
 SCOPES = ["https://www.googleapis.com/auth/youtube.upload"]
 
@@ -353,8 +357,10 @@ def stock_clip(query, keys, used, dest, alt=None):
 
 _last_ai = [0.0]
 _gem_img = {"models": None, "dead": False}
-AI_STYLE = (", photorealistic cinematic science documentary still, shot on a 35mm lens, atmospheric volumetric lighting, "
+AI_STYLE_DEFAULT = (", photorealistic cinematic science documentary still, shot on a 35mm lens, atmospheric volumetric lighting, "
             "ultra detailed, scientifically accurate, realistic textures, no cartoon, no illustration, no text, no letters, no watermark")
+AI_STYLE = AI_STYLE_DEFAULT
+_ai_state = {"fails": 0}
 
 
 def finalize_image(path):
@@ -362,14 +368,14 @@ def finalize_image(path):
     from PIL import Image
     im = Image.open(path).convert("RGB")
     w, h = im.size
-    target = 16 / 9.0
+    target = IMG_W / float(IMG_H)
     if w / float(h) > target:
         nw = int(h * target)
         im = im.crop(((w - nw) // 2, 0, (w - nw) // 2 + nw, h))
     else:
         nh = int(w / target)
         im = im.crop((0, (h - nh) // 2, w, (h - nh) // 2 + nh))
-    im = im.resize((1600, 900), Image.LANCZOS)
+    im = im.resize((IMG_W, IMG_H), Image.LANCZOS)
     im.save(path, "JPEG", quality=92)
     return path
 
@@ -386,8 +392,8 @@ def pollinations_image(prompt, dest, keys):
         if wait > 0:
             time.sleep(wait)
         _last_ai[0] = time.time()
-        url = "https://gen.pollinations.ai/image/%s?width=1600&height=900&seed=%d&nologo=true&key=%s" % (
-            quote(full), random.randint(1, 999999), key)
+        url = "https://gen.pollinations.ai/image/%s?width=%d&height=%d&seed=%d&nologo=true&key=%s" % (
+            quote(full), IMG_W, IMG_H, random.randint(1, 999999), key)
         try:
             r = requests.get(url, timeout=150)
             if r.status_code == 200 and "image" in r.headers.get("content-type", "") and len(r.content) > 20000:
@@ -421,9 +427,9 @@ def gemini_image(prompt, dest, keys):
         names.sort(key=lambda n: ("preview" in n or "exp" in n, n))
         _gem_img["models"] = names[:2]
         log("Gemini picture models found: %s" % (", ".join(_gem_img["models"]) or "none"))
-    full = "Create a photorealistic 16:9 widescreen image. " + prompt.strip() + AI_STYLE
+    full = "Create an image in %s aspect ratio. " % ASPECT + prompt.strip() + AI_STYLE
     for m in _gem_img["models"]:
-        for cfg in ({"responseModalities": ["IMAGE"], "imageConfig": {"aspectRatio": "16:9"}}, {"responseModalities": ["TEXT", "IMAGE"]}):
+        for cfg in ({"responseModalities": ["IMAGE"], "imageConfig": {"aspectRatio": ASPECT}}, {"responseModalities": ["TEXT", "IMAGE"]}):
             wait = 6 - (time.time() - _last_ai[0])
             if wait > 0:
                 time.sleep(wait)
@@ -455,6 +461,8 @@ def gemini_image(prompt, dest, keys):
 
 def ai_image(prompt, dest, keys):
     """Makes one AI picture with NO watermark. Returns the file path, or None (then stock footage is used)."""
+    if _ai_state["fails"] >= 3:
+        return None          # the picture services seem unavailable: stop wasting time this run
     for fn in (pollinations_image, gemini_image):
         try:
             out = fn(prompt, dest, keys)
@@ -462,7 +470,11 @@ def ai_image(prompt, dest, keys):
             log("AI picture helper problem (%s)." % str(e)[:100])
             out = None
         if out:
+            _ai_state["fails"] = 0
             return out
+    _ai_state["fails"] += 1
+    if _ai_state["fails"] >= 3:
+        log("AI pictures are not working right now. Using stock footage for the rest of this run.")
     return None
 
 
@@ -680,25 +692,95 @@ def token_times(tokens, word_times, total):
     return out
 
 
+FX = {"grain": 6, "particles": 45, "pcolor": (255, 238, 210)}   # looks for AI pictures: film grain + floating dust/light
+_grain_pool = {}
+
+
+def particle_clip(dur, seed):
+    """Soft floating dust / light specks that drift upward, laid over the picture."""
+    import numpy as np
+    from moviepy import VideoClip, ColorClip
+    n = int(FX.get("particles", 0))
+    if n <= 0:
+        return None
+    rng = np.random.RandomState(seed)
+    x0, y0 = rng.uniform(0, W, n), rng.uniform(0, H, n)
+    vy = rng.uniform(10, 34, n) * (H / 720.0)
+    sway, ph, fr = rng.uniform(6, 22, n), rng.uniform(0, 6.28, n), rng.uniform(0.3, 1.1, n)
+    rad, base = rng.randint(2, 6, n), rng.uniform(0.25, 0.65, n)
+    sprites = {}
+    for r in set(rad.tolist()):
+        yy, xx = np.mgrid[-r * 2:r * 2 + 1, -r * 2:r * 2 + 1]
+        sprites[r] = np.exp(-(xx ** 2 + yy ** 2) / (2.0 * (r * 0.9) ** 2)).astype(np.float32)
+
+    def alpha(t):
+        a = np.zeros((H, W), dtype=np.float32)
+        for i in range(n):
+            x = int((x0[i] + sway[i] * np.sin(fr[i] * t + ph[i])) % W)
+            y = int((y0[i] - vy[i] * t) % H)
+            sp = sprites[int(rad[i])]
+            k = sp.shape[0] // 2
+            tw = base[i] * (0.7 + 0.3 * np.sin(2.0 * t + ph[i]))
+            y1, y2, x1, x2 = max(0, y - k), min(H, y + k + 1), max(0, x - k), min(W, x + k + 1)
+            if y2 <= y1 or x2 <= x1:
+                continue
+            piece = sp[(y1 - (y - k)):(y2 - (y - k)), (x1 - (x - k)):(x2 - (x - k))] * tw
+            a[y1:y2, x1:x2] = np.maximum(a[y1:y2, x1:x2], piece)
+        return a
+
+    mask = VideoClip(alpha, is_mask=True, duration=dur)
+    return ColorClip((W, H), color=tuple(FX.get("pcolor", (255, 238, 210))), duration=dur).with_mask(mask)
+
+
+def add_grain(clip):
+    """Subtle film grain."""
+    import numpy as np
+    amp = FX.get("grain", 0)
+    if amp <= 0:
+        return clip
+    key = (W, H, amp)
+    if key not in _grain_pool:
+        rng = np.random.RandomState(7)
+        _grain_pool[key] = [rng.normal(0, amp, (H, W, 1)).astype(np.int16) for _ in range(8)]
+    pool = _grain_pool[key]
+
+    def fn(get_frame, t):
+        fr = get_frame(t).astype(np.int16)
+        return np.clip(fr + pool[int(t * FPS) % len(pool)], 0, 255).astype(np.uint8)
+
+    return clip.transform(fn)
+
+
 def make_shot(path, dur, start=0.0, kind="video", idx=0):
     from moviepy import VideoFileClip, ImageClip, CompositeVideoClip, ColorClip, concatenate_videoclips
     if path and kind == "image":
         try:
             base = ImageClip(path)
-            move = idx % 4
-            if move in (0, 1):
+            move = idx % 6          # 0/1 zoom in/out, 2/3 pan left/right, 4/5 diagonal zoom in/out
+            amp = 0.18
+            if move in (0, 1, 4, 5):
                 img = base.resized((W, H)).with_duration(dur)
-                f = (lambda t: 1.0 + 0.09 * t / dur) if move == 0 else (lambda t: 1.09 - 0.09 * t / dur)
-                layer = img.resized(f).with_position("center")
+                zin = move in (0, 4)
+                mg = 0.07 if move in (4, 5) else 0.0     # extra size so a diagonal drift never shows an edge
+                sc = (lambda t: 1.0 + mg + amp * t / dur) if zin else (lambda t: 1.0 + mg + amp * (1 - t / dur))
+                dr = 0.05 * min(W, H) if move in (4, 5) else 0.0
+                sgn = 1 if move == 4 else -1
+                layer = img.resized(sc).with_position(
+                    lambda t: (int((W - W * sc(t)) / 2 + sgn * dr * (t / dur - 0.5)), int((H - H * sc(t)) / 2 - sgn * dr * (t / dur - 0.5))))
             else:
-                bw, bh = int(W * 1.14), int(H * 1.14)
+                bw, bh = int(W * 1.24), int(H * 1.24)
                 img = base.resized((bw, bh)).with_duration(dur)
                 ox, oy = bw - W, bh - H
                 if move == 2:
-                    layer = img.with_position(lambda t: (-int(ox * t / dur), -oy // 2))
+                    layer = img.with_position(lambda t: (-int(ox * t / dur), -int(oy * (0.35 + 0.3 * t / dur))))
                 else:
-                    layer = img.with_position(lambda t: (-int(ox * (1 - t / dur)), -oy // 2))
-            return CompositeVideoClip([layer], size=(W, H)).with_duration(dur)
+                    layer = img.with_position(lambda t: (-int(ox * (1 - t / dur)), -int(oy * (0.65 - 0.3 * t / dur))))
+            layers = [layer]
+            pc = particle_clip(dur, idx * 7 + 1)
+            if pc is not None:
+                layers.append(pc)
+            comp = CompositeVideoClip(layers, size=(W, H)).with_duration(dur)
+            return add_grain(comp)
         except Exception as e:
             log("An AI picture could not be used (%s). Using a plain background." % str(e)[:100])
     elif path:
@@ -727,14 +809,14 @@ def build_video(scenes, music_path, out_path):
         dur = narr.duration + 0.5
 
         parts = []
-        for sh in s["shots"]:
-            parts.append(make_shot(sh.get("path"), max(0.3, sh["t1"] - sh["t0"]), sh.get("start", 0.0), "video", 0))
+        for si, sh in enumerate(s["shots"]):
+            parts.append(make_shot(sh.get("path"), max(0.3, sh["t1"] - sh["t0"]), sh.get("start", 0.0), sh.get("kind", "video"), si))
         c = concatenate_videoclips(parts, method="chain") if len(parts) > 1 else parts[0]
 
         subs = []
         tokens = s["text"].split()
         times = token_times(tokens, s.get("words"), narr.duration)
-        chunks = make_chunks(tokens)
+        chunks = make_chunks(tokens, CHUNK_WORDS)
         for ci, idxs in enumerate(chunks):
             words = [tokens[k] for k in idxs]
             st = times[idxs[0]][0]
@@ -752,7 +834,7 @@ def build_video(scenes, music_path, out_path):
                     we = ws + 0.08
                 arr = sub_image(words, wi)
                 ic = ImageClip(arr).with_start(ws).with_duration(we - ws)
-                ic = ic.with_position(("center", 580 - arr.shape[0] // 2))
+                ic = ic.with_position(("center", SUB_Y - arr.shape[0] // 2))
                 subs.append(ic)
 
         comp = CompositeVideoClip([c] + subs, size=(W, H)).with_duration(dur).with_audio(narr)
@@ -855,8 +937,12 @@ def build_body(meta, flags=None, publish_at=None):
     hashtags = [h if h.startswith("#") else "#" + h for h in meta.get("hashtags", [])][:3]
     flags = flags or {}
     credits = []
+    if meta.get("fiction"):
+        credits.append("This is a work of fiction.")
     if flags.get("stock"):
         credits.append("Footage: Pixabay (pixabay.com)")
+    if flags.get("ai"):
+        credits.append("Some visuals: AI-generated")
     credits.append("Narration: AI-generated voice")
     desc = "%s\n\nSubscribe to The Thoughtful Unknown for a new video every day.\n\n%s\n\n%s" % (
         meta.get("description", "").strip(), " ".join(hashtags), "\n".join(credits))
@@ -867,13 +953,16 @@ def build_body(meta, flags=None, publish_at=None):
             break
         tags.append(tg)
         total += len(tg) + 1
-    status = {"privacyStatus": "public", "selfDeclaredMadeForKids": False}
+    kids = bool(meta.get("made_for_kids", False))
+    status = {"privacyStatus": "public", "selfDeclaredMadeForKids": kids}
     if publish_at is not None:
         status = {"privacyStatus": "private", "publishAt": publish_at.strftime("%Y-%m-%dT%H:%M:%SZ"),
-                  "selfDeclaredMadeForKids": False}
+                  "selfDeclaredMadeForKids": kids}
+    if meta.get("synthetic"):
+        status["containsSyntheticMedia"] = True
     return {
         "snippet": {"title": meta["title"][:100], "description": desc[:4900], "tags": tags,
-                    "categoryId": "27", "defaultLanguage": "en", "defaultAudioLanguage": "en"},
+                    "categoryId": str(meta.get("category", "27")), "defaultLanguage": "en", "defaultAudioLanguage": "en"},
         "status": status,
     }
 
@@ -914,6 +1003,10 @@ def upload(video_path, meta, flags=None, thumb=None, publish_at=None):
             return vid
         except Exception as e:
             last = e
+            if "containsSyntheticMedia" in str(e) and "containsSyntheticMedia" in body["status"]:
+                body["status"].pop("containsSyntheticMedia", None)
+                log("YouTube did not accept the AI-content label field; retrying without it. Please set it by hand in Studio if needed.")
+                continue
             log("Upload attempt %d failed: %s" % (attempt + 1, e))
             time.sleep(30)
     raise RuntimeError("Upload failed: %s" % last)

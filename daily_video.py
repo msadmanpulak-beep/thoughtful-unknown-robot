@@ -13,6 +13,8 @@ except Exception:
     pass
 
 W, H, FPS = 1280, 720, 24
+VOICE_RATE = "-4%"      # narration speed (Shorts use a slower one)
+AI_SEED = None          # same seed for a whole Short keeps characters looking alike
 SUB_Y = 580            # vertical centre of the subtitle box
 CHUNK_WORDS = 5        # words per subtitle line
 ASPECT = "16:9"        # shape of AI pictures
@@ -258,7 +260,7 @@ def make_voice(text, path, keys):
     err = None
     for attempt in range(4):
         try:
-            words = asyncio.run(_tts(text, voice, "-4%", path))
+            words = asyncio.run(_tts(text, voice, VOICE_RATE, path))
             if os.path.exists(path) and os.path.getsize(path) > 1000:
                 return words
         except Exception as e:
@@ -393,7 +395,7 @@ def pollinations_image(prompt, dest, keys):
             time.sleep(wait)
         _last_ai[0] = time.time()
         url = "https://gen.pollinations.ai/image/%s?width=%d&height=%d&seed=%d&nologo=true&key=%s" % (
-            quote(full), IMG_W, IMG_H, random.randint(1, 999999), key)
+            quote(full), IMG_W, IMG_H, AI_SEED if AI_SEED is not None else random.randint(1, 999999), key)
         try:
             r = requests.get(url, timeout=150)
             if r.status_code == 200 and "image" in r.headers.get("content-type", "") and len(r.content) > 20000:

@@ -11,6 +11,7 @@ dv.SUB_Y = 900
 dv.SUB_FONT_SIZE = 40
 dv.CHUNK_WORDS = 4
 dv.ASPECT = "9:16"
+dv.VOICE_RATE = "-12%"      # slower, calmer narration for the stories
 dv.IMG_W, dv.IMG_H = 900, 1600
 
 HISTORY = "history_shorts.json"
@@ -23,7 +24,8 @@ GENRES = {
         "brief": "an ORIGINAL sci-fi micro-story with a surprising twist ending (space travel, future cities, AI, time, "
                  "strange planets, first contact). Invent new characters and worlds.",
         "style": ", cinematic realistic sci-fi concept art, dramatic lighting, rich detail, no text, no letters, no watermark",
-        "category": "24", "ai_share": "0 percent", "kids": False, "stock_only": True,
+        "category": "24", "ai_share": "100 percent", "kids": False,
+        "fx": {"grain": 5, "particles": 40, "pcolor": (205, 228, 255)},
     },
     "history": {
         "name": "imagined history",
@@ -75,63 +77,61 @@ def write_story(keys, genre, past_titles):
     prompt = """You write viral-quality YouTube Shorts stories for the channel "The Thoughtful Unknown" (calm, curious, reflective).
 Write %s.
 Rules:
-- Narration is ONE spoken story of 170 to 210 words (about 75 to 90 seconds), plain English, simple sentences.
-- First sentence is a strong hook. Build a little tension. End with a twist or a thought that makes people want to rewatch.
+- Narration is ONE spoken story of 140 to 170 words (about one minute when read slowly), plain English, short simple sentences.
+- First sentence is a strong hook. Build a little tension.
+- THE TWIST: the last 2 or 3 sentences must reveal something that CHANGES the meaning of everything before it
+  (for example: the narrator is not who we think, the danger was helping all along, the place is not what it seemed).
+  State the reveal clearly and plainly so no viewer can miss it, then finish with one short, punchy closing line.
 - Fully original. No existing characters, brands, songs or franchises. No politics, no hate, no graphic violence, nothing sexual.
 - No stage directions, no emojis, no hashtags, no scene numbers inside the narration.
 - Do not repeat or closely copy these past stories: %s
 - "art_style": one short phrase for the picture style. "character_look": one detailed sentence describing the main
-  character(s) so every picture looks the same (age, clothes, colours, shapes).
+  character(s) so every picture looks the same (age, clothes, colours, shapes). "setting_look": one sentence
+  describing the main place and its colours and lighting so every picture matches. "twist": one sentence naming the twist.
 - Title: simple easy words, 35-55 characters, makes people curious, honest. No emojis, no ALL CAPS words.
 - Description: first sentence hooks and contains the main keyword; 2 short paragraphs; says it is fiction.
 - "tags": 10-12 lowercase search phrases. "hashtags": exactly 3, the first must be #Shorts.
 Return ONLY JSON in exactly this shape:
 {"title": "...", "description": "...", "hashtags": ["#Shorts", "#...", "#..."], "tags": ["..."],
- "narration": "...", "art_style": "...", "character_look": "..."}
+ "narration": "...", "art_style": "...", "character_look": "...", "setting_look": "...", "twist": "..."}
 """ % (g["brief"], "; ".join(past_titles[-40:]) or "(none yet)")
     for attempt in range(3):
         data = dv.gemini_json(prompt, keys)
         words = len(str(data.get("narration", "")).split())
-        if data.get("title") and 110 <= words <= 280:
+        if data.get("title") and 100 <= words <= 230:
             return data
         dv.log("Story looked the wrong length (%d words). Asking again." % words)
     raise RuntimeError("Could not get a good story.")
 
 
 def plan_story_visuals(shots, story, genre, keys):
-    g = GENRES[genre]
+    """One AI picture prompt for every story beat, describing exactly what the narrator says at that moment."""
     numbered = "\n".join("%d. %s" % (i, sh["text"]) for i, sh in enumerate(shots))
-    prompt = """You are the director of a vertical (9:16) story Short titled "%s".
-Art style: %s. Main character look: %s.
-Below are the numbered story lines in order. For EVERY line choose the picture that shows what is happening.
-Each shot is either
-  {"id": N, "kind": "ai", "prompt": "..."}  an AI-made picture: one detailed sentence describing the subject, setting,
-      camera angle, lighting and mood. If a character appears, repeat the main character look in the prompt. Vertical composition.
-  {"id": N, "kind": "stock", "q": "2-3 simple words", "alt": "1-2 words"}  a real stock video for atmosphere only
-      (space, stars, ocean, city night, forest, clouds, rain, desert).
-Use "ai" for %s of the shots and "stock" for the rest. Never use the same picture idea twice in a row.%s
-Return ONLY JSON: {"shots": [ ... one entry per numbered line ... ]}
+    prompt = """You are the director of a vertical (9:16) animated-picture story Short titled "%s".
+Full story: %s
+Art style: %s.
+Main character look (repeat it in every prompt where the character appears): %s.
+Main setting look (keep it consistent): %s.
+Below are the numbered story lines in order. For EVERY line write one AI picture prompt that shows EXACTLY what is
+happening in that line, literally and clearly (who is there, what they do, where, what they see), so a viewer
+who watches without sound still understands the story. One detailed sentence per prompt: subject and action,
+setting, camera angle, lighting and mood. Vertical composition. No text or letters in the picture.
+Return ONLY JSON: {"shots": [{"id": 0, "prompt": "..."}, ...]} with exactly one entry per numbered line.
 
 Lines:
 %s
-""" % (story.get("title", ""), story.get("art_style", ""), story.get("character_look", ""), g["ai_share"],
-       "\nIMPORTANT: for this story EVERY shot must be kind stock, using real filmable footage such as space, stars, nebula, planets, "
-       "futuristic city night, neon lights, circuits, machines, deserts, clouds, ocean. Never use kind ai." if g.get("stock_only") else "",
-       numbered)
+""" % (story.get("title", ""), story.get("narration", ""), story.get("art_style", ""),
+       story.get("character_look", ""), story.get("setting_look", ""), numbered)
     out = {}
     try:
         for it in dv.gemini_json(prompt, keys).get("shots", []):
-            out[int(it.get("id"))] = it
+            if it.get("prompt"):
+                out[int(it.get("id"))] = {"kind": "ai", "prompt": str(it["prompt"])}
     except Exception as e:
-        dv.log("Could not get the picture plan (%s). Using simple searches." % str(e)[:100])
+        dv.log("Could not get the picture plan (%s). Using the story lines directly." % str(e)[:100])
     for i, sh in enumerate(shots):
-        it = out.get(i) or {}
-        if it.get("kind") == "ai" and it.get("prompt"):
-            continue
-        if it.get("kind") == "stock" and it.get("q"):
-            continue
-        ws = sorted([w.strip(".,;:!?\"'").lower() for w in sh["text"].split() if len(w) >= 6], key=len, reverse=True)[:2]
-        out[i] = {"kind": "stock", "q": " ".join(ws) or "night sky stars", "alt": "night sky"}
+        if i not in out:
+            out[i] = {"kind": "ai", "prompt": "%s. %s. %s" % (story.get("character_look", ""), sh["text"], story.get("setting_look", ""))}
     return out
 
 
@@ -146,6 +146,7 @@ def make_one(keys, genre, k, history, args, root):
 
     dv.log("=== Short %d: %s ===" % (k + 1, g["name"]))
     dv.AI_STYLE = g["style"]
+    dv.AI_SEED = random.randint(1, 900000)
     dv.FX = g.get("fx", {"grain": 0, "particles": 0, "pcolor": (255, 255, 255)})
     story = write_story(keys, genre, [h.get("title", "") for h in history])
     dv.log("Story: %s" % story["title"])
@@ -178,33 +179,27 @@ def make_one(keys, genre, k, history, args, root):
 
     dv.log("Choosing %d pictures..." % len(shots))
     plan = plan_story_visuals(shots, story, genre, keys)
-    used, flags, last_ok = set(), {}, None
+    used, flags, last_img = set(), {}, None
     for i, sh in enumerate(shots):
         it = plan[i]
         path, kind = None, "video"
-        if it.get("kind") == "ai" and not g.get("stock_only"):
-            prompt = str(it["prompt"])
-            img = dv.ai_image(prompt, os.path.join(work, "ai_%02d.jpg" % i), keys)
-            if img:
-                path, kind = img, "image"
-                flags["ai"] = True
-            else:
-                it = {"kind": "stock", "q": " ".join(prompt.split()[:3]), "alt": "night sky"}
-        if path is None:
+        img = dv.ai_image(str(it["prompt"]), os.path.join(work, "ai_%02d.jpg" % i), keys)
+        if img:
+            path, kind = img, "image"
+            flags["ai"] = True
+            last_img = img
+        elif last_img:
+            path, kind = last_img, "image"        # same character and place, different camera move
+            dv.log("Picture %d could not be made; reusing the previous one." % (i + 1))
+        else:
             dest = os.path.join(work, "clip_%02d.mp4" % i)
-            raw = dv.stock_clip(str(it.get("q") or "night sky"), keys, used, dest, it.get("alt") or None)
+            raw = dv.stock_clip(" ".join(str(it["prompt"]).split()[:3]), keys, used, dest, "night sky")
             if raw:
                 d = dv._clip_dur.get(dest, 0)
                 path = dv.normalize_clip(raw, random.uniform(0, d - 8) if d >= 12 else 0.0)
                 if path:
                     flags["stock"] = True
-        if path:
-            last_ok = (path, kind)
-            sh["path"], sh["kind"], sh["start"] = path, kind, 0.0
-        elif last_ok:
-            sh["path"], sh["kind"], sh["start"] = last_ok[0], last_ok[1], 3.0
-        else:
-            sh["path"], sh["kind"], sh["start"] = None, "video", 0.0
+        sh["path"], sh["kind"], sh["start"] = path, kind, 0.0
         if i % 6 == 0:
             dv.log("Pictures %d of %d ready." % (i + 1, len(shots)))
 
@@ -258,7 +253,9 @@ def main():
         except SystemExit:
             raise
         except Exception as e:
+            import traceback
             dv.log("Short %d failed: %s" % (k + 1, str(e)[:300]))
+            dv.log("Details: " + " | ".join(traceback.format_exc().strip().splitlines()[-6:])[:900])
             continue
         if rec and rec.get("video_id"):
             history.append(rec)

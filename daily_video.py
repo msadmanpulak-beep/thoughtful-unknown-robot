@@ -65,7 +65,7 @@ def load_keys():
                     continue
                 k, v = line.split("=", 1)
                 keys[k.strip()] = v.strip().strip('"').strip("'")
-    for k in ("GEMINI_API_KEY", "PIXABAY_API_KEY", "PEXELS_API_KEY", "POLLINATIONS_API_KEY", "PUBLISH_AT_UTC", "VOICE", "GEMINI_MODEL"):
+    for k in ("GEMINI_API_KEY", "PIXABAY_API_KEY", "PEXELS_API_KEY", "POLLINATIONS_API_KEY", "CF_ACCOUNT_ID", "CF_API_TOKEN", "PUBLISH_AT_UTC", "VOICE", "GEMINI_MODEL"):
         if os.environ.get(k):
             keys[k] = os.environ[k].strip()
     if not keys.get("GEMINI_API_KEY") or "PASTE" in keys["GEMINI_API_KEY"]:
@@ -362,7 +362,7 @@ _gem_img = {"models": None, "dead": False}
 AI_STYLE_DEFAULT = (", photorealistic cinematic science documentary still, shot on a 35mm lens, atmospheric volumetric lighting, "
             "ultra detailed, scientifically accurate, realistic textures, no cartoon, no illustration, no text, no letters, no watermark")
 AI_STYLE = AI_STYLE_DEFAULT
-_ai_state = {"fails": 0}
+_ai_state = {"fails": 0, "cf_dead": False, "by": {}}
 
 
 def finalize_image(path):
@@ -382,8 +382,55 @@ def finalize_image(path):
     return path
 
 
+def cloudflare_image(prompt, dest, keys):
+    """Cloudflare Workers AI (FLUX.1 schnell). Free allowance that refills every day."""
+    import base64
+    acct = (keys.get("CF_ACCOUNT_ID") or "").strip()
+    tok = (keys.get("CF_API_TOKEN") or "").strip()
+    if not acct or not tok or _ai_state["cf_dead"]:
+        return None
+    url = "https://api.cloudflare.com/client/v4/accounts/%s/ai/run/@cf/black-forest-labs/flux-1-schnell" % acct
+    full = (prompt.strip() + AI_STYLE)[:1900]
+    for attempt in range(2):
+        try:
+            r = requests.post(url, headers={"Authorization": "Bearer " + tok}, json={"prompt": full, "steps": 4}, timeout=120)
+        except Exception as e:
+            log("Cloudflare picture error (%s)." % str(e)[:80])
+            time.sleep(3)
+            continue
+        if r.status_code == 200:
+            data = None
+            try:
+                if "json" in r.headers.get("content-type", ""):
+                    j = r.json()
+                    img = (j.get("result") or {}).get("image") or j.get("image")
+                    if img:
+                        data = base64.b64decode(img)
+                elif "image" in r.headers.get("content-type", ""):
+                    data = r.content
+            except Exception:
+                data = None
+            if data and len(data) > 5000:
+                with open(dest, "wb") as f:
+                    f.write(data)
+                return finalize_image(dest)
+            log("Cloudflare gave an answer without a picture.")
+        elif r.status_code in (401, 403):
+            log("Cloudflare did not accept your account ID or token (%s). Skipping Cloudflare." % r.status_code)
+            _ai_state["cf_dead"] = True
+            return None
+        elif r.status_code == 429 or "neuron" in r.text.lower() or "capacity" in r.text.lower():
+            log("Cloudflare's free daily allowance seems used up (%s). Skipping Cloudflare for this run." % r.status_code)
+            _ai_state["cf_dead"] = True
+            return None
+        else:
+            log("Cloudflare picture failed (status %s: %s)." % (r.status_code, r.text[:100].replace("\n", " ")))
+        time.sleep(3)
+    return None
+
+
 def pollinations_image(prompt, dest, keys):
-    """Only used with your free Pollinations key, because pictures made without a key carry a watermark."""
+    """Backup picture service. Only used with your free key (it runs on a small one-time free balance)."""
     from urllib.parse import quote
     key = (keys.get("POLLINATIONS_API_KEY") or "").strip()
     if not key:
@@ -394,15 +441,17 @@ def pollinations_image(prompt, dest, keys):
         if wait > 0:
             time.sleep(wait)
         _last_ai[0] = time.time()
-        url = "https://gen.pollinations.ai/image/%s?width=%d&height=%d&seed=%d&nologo=true&key=%s" % (
-            quote(full), IMG_W, IMG_H, AI_SEED if AI_SEED is not None else random.randint(1, 999999), key)
+        url = "https://gen.pollinations.ai/image/%s?model=flux&width=%d&height=%d&seed=%d&nologo=true" % (
+            quote(full), IMG_W, IMG_H, AI_SEED if AI_SEED is not None else random.randint(1, 999999))
         try:
-            r = requests.get(url, timeout=150)
+            r = requests.get(url, headers={"Authorization": "Bearer " + key}, timeout=150)
             if r.status_code == 200 and "image" in r.headers.get("content-type", "") and len(r.content) > 20000:
                 with open(dest, "wb") as f:
                     f.write(r.content)
                 return finalize_image(dest)
-            log("Pollinations picture failed (status %s)." % r.status_code)
+            log("Pollinations picture failed (status %s: %s)." % (r.status_code, r.text[:100].replace("\n", " ")))
+            if r.status_code in (401, 402, 403):
+                return None
         except Exception as e:
             log("Pollinations picture failed (%s)." % str(e)[:100])
         time.sleep(4)
@@ -462,21 +511,22 @@ def gemini_image(prompt, dest, keys):
 
 
 def ai_image(prompt, dest, keys):
-    """Makes one AI picture with NO watermark. Returns the file path, or None (then stock footage is used)."""
+    """Makes one AI picture with NO watermark, trying one service after another. Returns the file path or None."""
     if _ai_state["fails"] >= 3:
         return None          # the picture services seem unavailable: stop wasting time this run
-    for fn in (pollinations_image, gemini_image):
+    for name, fn in (("Cloudflare", cloudflare_image), ("Pollinations", pollinations_image)):
         try:
             out = fn(prompt, dest, keys)
         except Exception as e:
-            log("AI picture helper problem (%s)." % str(e)[:100])
+            log("%s picture helper problem (%s)." % (name, str(e)[:100]))
             out = None
         if out:
             _ai_state["fails"] = 0
+            _ai_state["by"][name] = _ai_state["by"].get(name, 0) + 1
             return out
     _ai_state["fails"] += 1
     if _ai_state["fails"] >= 3:
-        log("AI pictures are not working right now. Using stock footage for the rest of this run.")
+        log("AI pictures are not working right now. No more tries in this run.")
     return None
 
 

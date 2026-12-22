@@ -115,7 +115,8 @@ Main setting look (keep it consistent): %s.
 Below are the numbered story lines in order. For EVERY line write one AI picture prompt that shows EXACTLY what is
 happening in that line, literally and clearly (who is there, what they do, where, what they see), so a viewer
 who watches without sound still understands the story. One detailed sentence per prompt: subject and action,
-setting, camera angle, lighting and mood. Vertical composition. No text or letters in the picture.
+setting, camera angle, lighting and mood. Put the main subject in the CENTRE of the picture (it is cropped to a tall
+centre strip). No text or letters in the picture.
 Return ONLY JSON: {"shots": [{"id": 0, "prompt": "..."}, ...]} with exactly one entry per numbered line.
 
 Lines:
@@ -179,7 +180,8 @@ def make_one(keys, genre, k, history, args, root):
 
     dv.log("Choosing %d pictures..." % len(shots))
     plan = plan_story_visuals(shots, story, genre, keys)
-    used, flags, last_img = set(), {}, None
+    flags, last_img = {}, None
+    made = 0
     for i, sh in enumerate(shots):
         it = plan[i]
         path, kind = None, "video"
@@ -188,20 +190,20 @@ def make_one(keys, genre, k, history, args, root):
             path, kind = img, "image"
             flags["ai"] = True
             last_img = img
+            made += 1
         elif last_img:
             path, kind = last_img, "image"        # same character and place, different camera move
             dv.log("Picture %d could not be made; reusing the previous one." % (i + 1))
-        else:
-            dest = os.path.join(work, "clip_%02d.mp4" % i)
-            raw = dv.stock_clip(" ".join(str(it["prompt"]).split()[:3]), keys, used, dest, "night sky")
-            if raw:
-                d = dv._clip_dur.get(dest, 0)
-                path = dv.normalize_clip(raw, random.uniform(0, d - 8) if d >= 12 else 0.0)
-                if path:
-                    flags["stock"] = True
         sh["path"], sh["kind"], sh["start"] = path, kind, 0.0
         if i % 6 == 0:
-            dv.log("Pictures %d of %d ready." % (i + 1, len(shots)))
+            dv.log("Pictures %d of %d done (%d new AI pictures so far)." % (i + 1, len(shots), made))
+    dv.log("AI pictures made: %d of %d. By service: %s" % (made, len(shots), dv._ai_state.get("by") or "none"))
+    if made < 0.7 * len(shots):
+        msg = "Only %d of %d AI pictures could be made, so this Short would not match its story." % (made, len(shots))
+        if "--no-upload" in args:
+            dv.log("WARNING: " + msg + " (test mode, so it is built anyway)")
+        else:
+            raise RuntimeError(msg + " Not publishing it.")
 
     music = os.path.join(work, "music.wav")
     import glob

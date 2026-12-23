@@ -2,7 +2,7 @@
 #  The Thoughtful Unknown - Daily Shorts Robot
 #  Makes several vertical story Shorts (about 1 to 1.5 minutes each) and schedules them across the next day.
 # =====================================================================
-import os, sys, json, random, math, datetime, shutil
+import os, sys, re, json, random, math, datetime, shutil
 import daily_video as dv
 
 # vertical video settings (the long-video robot keeps its own settings)
@@ -18,35 +18,49 @@ HISTORY = "history_shorts.json"
 # publish times in UTC (Bangladesh time is UTC+6), spread over the day, avoiding the 6 PM long video
 SLOTS = ["02:30", "04:00", "05:30", "07:00", "08:30", "10:00", "11:00", "13:30", "15:00", "16:00"]
 
+STYLE_REAL = ", cinematic photorealistic film still, dramatic moody lighting, shallow depth of field, rich detail, no text, no letters, no watermark"
+FX_DARK = {"grain": 6, "particles": 35, "pcolor": (255, 240, 220)}
 GENRES = {
     "scifi": {
         "name": "sci-fi",
-        "brief": "an ORIGINAL sci-fi micro-story with a surprising twist ending (space travel, future cities, AI, time, "
-                 "strange planets, first contact). Invent new characters and worlds.",
-        "style": ", cinematic realistic sci-fi concept art, dramatic lighting, rich detail, no text, no letters, no watermark",
-        "category": "24", "ai_share": "100 percent", "kids": False,
+        "brief": "an ORIGINAL sci-fi thriller (space, the future, strange technology, time, AI, first contact) with invented characters",
+        "style": STYLE_REAL, "category": "24", "kids": False,
         "fx": {"grain": 5, "particles": 40, "pcolor": (205, 228, 255)},
     },
-    "history": {
-        "name": "imagined history",
-        "brief": "an IMAGINED story about a real historical figure who died more than 100 years ago (a scientist, explorer, "
-                 "inventor, philosopher or ruler), told clearly as fiction (for example 'Imagine ...' or 'What if ...'). "
-                 "Respectful, never hateful, never claims invented events are real facts.",
-        "style": ", painterly historical illustration, warm cinematic lighting, detailed, stylised (not a photograph), no text, no letters, no watermark",
-        "category": "24", "ai_share": "100 percent", "kids": False,
-        "fx": {"grain": 7, "particles": 50, "pcolor": (255, 236, 200)},
+    "thriller": {
+        "name": "thriller",
+        "brief": "an ORIGINAL modern thriller: an ordinary person, a strange rule or pattern, rising danger (phones, buildings, "
+                 "cities, strangers, sounds, messages). Invented characters",
+        "style": STYLE_REAL, "category": "24", "kids": False, "fx": FX_DARK,
     },
-    "cartoon": {
-        "name": "cartoon",
-        "brief": "an ORIGINAL cartoon-style story with brand-new invented characters (animals, robots, children or "
-                 "creatures), a clever idea, humour or heart, and a twist. Family friendly, suitable for everyone. "
-                 "NEVER use existing cartoon characters, brands or franchises.",
-        "style": ", colourful 2D cartoon illustration, clean outlines, expressive characters, soft shading, no text, no letters, no watermark",
-        "category": "1", "ai_share": "100 percent", "kids": False,
-        "fx": {"grain": 0, "particles": 32, "pcolor": (255, 255, 255)},
+    "history": {
+        "name": "historical mystery",
+        "brief": "an ORIGINAL historical mystery set inside a real event or era, with an INVENTED main character (for example "
+                 "a clerk, radio operator, soldier, scribe or sailor). Famous real people may appear only in the background, "
+                 "exactly as history records them. NEVER invent quotes, secrets or actions for real people",
+        "style": ", cinematic photorealistic period-drama film still, natural candlelight and daylight, rich detail, no text, no letters, no watermark",
+        "category": "24", "kids": False, "fx": FX_DARK,
+    },
+    "suspense": {
+        "name": "suspense",
+        "brief": "an ORIGINAL suspense story with a slow, creeping dread (an old object, a house, a recording, a place that is "
+                 "not what it seems). Invented characters",
+        "style": STYLE_REAL, "category": "24", "kids": False, "fx": FX_DARK,
+    },
+    "psych": {
+        "name": "psychological",
+        "brief": "an ORIGINAL psychological story about memory, grief, identity or the mind, where what is real stays uncertain. "
+                 "Invented characters",
+        "style": STYLE_REAL, "category": "24", "kids": False, "fx": FX_DARK,
     },
 }
-ORDER = ["scifi", "history", "cartoon"]
+ORDER = ["scifi", "thriller", "history", "suspense", "psych"]
+ENDINGS = [
+    ("a chilling open MYSTERY or cliffhanger: the viewer is left with an unanswered question", 40),
+    ("a TRAGIC ending: something is lost and the cost is clear", 25),
+    ("a THRILLING last-second reveal: the danger is right there", 25),
+    ("a quietly HAPPY or hopeful ending (rare, still with a small surprise)", 10),
+]
 
 
 def load_hist():
@@ -72,33 +86,81 @@ def slot_for(hhmm):
     return slot
 
 
+REFERENCE_STORIES = """STORY A
+Every night at 2:14 AM, Leo's phone receives a text message from his own number.
+At first, he thought it was a glitch. The messages were always short, just simple warnings. "Don't take the subway today." "Skip the coffee on Fifth." Every time he ignored them, something bad happened. A train derailment. A sudden, violent mugging.
+So, Leo started listening. The messages saved his life a dozen times, turning him into a ghost who always stayed one step ahead of disaster. He believed he had a guardian angel watching over him from the future.
+Until tonight.
+At 2:13 AM, Leo sat alone in his locked apartment, staring at his phone, waiting for the daily warning. The clock hit 2:14. The screen lit up.
+His blood ran cold as he read the text: "Do not open the bedroom door. They found out how I'm sending these."
+Leo looked up slowly. From the dark hallway outside his bedroom, he heard the unmistakable sound of his own voice whispering, "Leo, let me in... I'm right behind you."
+
+STORY B
+Maya works as an audio technician, restoring damaged, century-old cassette tapes for a private archive.
+One night, she finds an unlabeled tape buried at the bottom of a rusted box. When she hits play, there is only static, until a faint, distorted voice cuts through the noise.
+It's a woman, breathing heavily, whispering coordinates and the exact date: tonight.
+Curious, Maya runs the audio through a vocal isolation filter to clear the static. As the hiss fades away, her heart stops. The terrified voice on the hundred-year-old tape is hers.
+She leans closer to the speakers, cranking the volume to hear the rest of the recording. Between frantic gasps, her recorded self whispers, "If you're listening to this, don't turn around. It tracks the sound of its own frequency."
+Suddenly, the magnetic tape in the deck snaps. The room goes dead silent, except for a low, rhythmic static humming directly behind Maya's chair.
+
+STORY C (the favourite)
+Every evening at exactly 7:15 PM, Professor Jack, a retired psychology teacher living alone in a quiet house, sets two cups of tea on his desk.
+His neighbors think he has lost his mind since his wife passed away five years ago. They watch through his study window as he pours the tea, adjusts his glasses, and speaks softly to the empty chair across from him.
+One rainy Tuesday, a young student named Sam visits Jack to study his old case files on unexplained mysteries of the mind. As 7:15 approaches, Jack calmly prepares the second cup of tea.
+Sam tries to be polite, gently saying, "Professor, there is nobody sitting there."
+Jack doesn't look up from his notebook. He simply smiles, takes a sip of his tea, and replies, "I know she isn't here, Sam. For five years, I've been trying to prove to myself that my grief is simply making me imagine her."
+Sam relaxes, relieved that the old man is completely rational. Then, Jack slowly points his pen toward the empty chair.
+"The mystery isn't that I speak to her," Jack whispers, his voice dropping. "The mystery is that every night, when I turn my back... the second cup is completely empty."
+Sam looks down at the desk. While they were talking, the steaming cup across from him had drained to the last drop, and a faint, wet fingerprint was slowly fading on the rim."""
+
+
+def pick_ending():
+    r = random.uniform(0, sum(w for _, w in ENDINGS))
+    for text, w in ENDINGS:
+        r -= w
+        if r <= 0:
+            return text
+    return ENDINGS[0][0]
+
+
 def write_story(keys, genre, past_titles):
     g = GENRES[genre]
-    prompt = """You write viral-quality YouTube Shorts stories for the channel "The Thoughtful Unknown" (calm, curious, reflective).
+    ending = pick_ending()
+    prompt = """You write gripping YouTube Shorts stories for the channel "The Thoughtful Unknown".
 Write %s.
+THE ENDING must be: %s.
+
+Here are three stories the channel owner loves. Study HOW they work, then write something completely NEW.
+Never copy their plots, names, objects or lines.
+%s
+
+What makes them work:
+- The first sentence names a specific time, place or object and a strange habit or rule (a hook with real detail).
+- Real names, concrete details (a time on the clock, a street, a drink, a sound), short sharp sentences.
+- A pattern or rule is set up, it works for a while, then it BREAKS ("Until tonight.").
+- The last 3 or 4 sentences deliver the turn: something chilling, tragic or surprising, with a final image or line
+  that stays in the mind. Do not explain the mystery. Leave a shiver.
+
 Rules:
-- Narration is ONE spoken story of 140 to 170 words (about one minute when read slowly), plain English, short simple sentences.
-- First sentence is a strong hook. Build a little tension.
-- THE TWIST: the last 2 or 3 sentences must reveal something that CHANGES the meaning of everything before it
-  (for example: the narrator is not who we think, the danger was helping all along, the place is not what it seemed).
-  State the reveal clearly and plainly so no viewer can miss it, then finish with one short, punchy closing line.
-- Fully original. No existing characters, brands, songs or franchises. No politics, no hate, no graphic violence, nothing sexual.
-- No stage directions, no emojis, no hashtags, no scene numbers inside the narration.
+- Narration is ONE story of 170 to 230 words, plain spoken English, no stage directions, no emojis, no hashtags.
+- Fully original. No existing characters, brands, songs or franchises. Never invent quotes or secrets for real people.
+- No graphic violence or gore, nothing sexual, no hate, no politics. Fear comes from atmosphere and ideas.
 - Do not repeat or closely copy these past stories: %s
-- "art_style": one short phrase for the picture style. "character_look": one detailed sentence describing the main
-  character(s) so every picture looks the same (age, clothes, colours, shapes). "setting_look": one sentence
-  describing the main place and its colours and lighting so every picture matches. "twist": one sentence naming the twist.
-- Title: simple easy words, 35-55 characters, makes people curious, honest. No emojis, no ALL CAPS words.
-- Description: first sentence hooks and contains the main keyword; 2 short paragraphs; says it is fiction.
+- "art_style": a short phrase for the look of the pictures. "character_look": one detailed sentence describing the main
+  character(s) so every picture looks the same (age, face, clothes, colours). "setting_look": one sentence describing the
+  main place, colours and lighting. "twist": one sentence naming the turn of the story.
+- Title: easy words, 30-55 characters, makes people need to know more, honest, no emojis, no ALL CAPS words.
+- Description: the first sentence hooks and contains the main keyword; 2 short paragraphs; say clearly that it is fiction.
 - "tags": 10-12 lowercase search phrases. "hashtags": exactly 3, the first must be #Shorts.
 Return ONLY JSON in exactly this shape:
 {"title": "...", "description": "...", "hashtags": ["#Shorts", "#...", "#..."], "tags": ["..."],
  "narration": "...", "art_style": "...", "character_look": "...", "setting_look": "...", "twist": "..."}
-""" % (g["brief"], "; ".join(past_titles[-40:]) or "(none yet)")
+""" % (g["brief"], ending, REFERENCE_STORIES, "; ".join(past_titles[-40:]) or "(none yet)")
     for attempt in range(3):
         data = dv.gemini_json(prompt, keys)
         words = len(str(data.get("narration", "")).split())
-        if data.get("title") and 100 <= words <= 230:
+        if data.get("title") and 140 <= words <= 270:
+            data["ending"] = ending
             return data
         dv.log("Story looked the wrong length (%d words). Asking again." % words)
     raise RuntimeError("Could not get a good story.")
@@ -136,6 +198,64 @@ Lines:
     return out
 
 
+ABBREV = {"Mr.", "Mrs.", "Ms.", "Dr.", "St.", "vs.", "No.", "Jr.", "Sr."}
+SPLIT_WORDS = {"and", "but", "as", "while", "until", "when", "because", "then", "before", "after", "though", "so"}
+
+
+def split_beats(tokens, times, total):
+    """One picture per sentence. Long sentences get two pictures, very long ones three or more,
+    split at natural pauses. Returns [{"t0","t1","text"}]."""
+    sents, cur = [], []
+    for i, w in enumerate(tokens):
+        cur.append(i)
+        if re.search(r"[.!?][\"')\u201d\u2019]*$", w) and w not in ABBREV:
+            sents.append(cur)
+            cur = []
+    if cur:
+        sents.append(cur)
+    beats = []
+    for idxs in sents:
+        d = times[idxs[-1]][1] - times[idxs[0]][0]
+        n = max(1, int(math.ceil(d / 5.6)))          # about one picture for every 5 seconds of a long sentence
+        n = min(n, max(1, len(idxs) // 6))
+        cuts, last = [], 0
+        for j in range(1, n):
+            ideal = int(round(len(idxs) * j / float(n)))
+            best, best_score = None, -999
+            for k in range(max(last + 6, ideal - 8), min(len(idxs) - 5, ideal + 9)):
+                tok = tokens[idxs[k - 1]]
+                nxt = tokens[idxs[k]].lower().strip(",;:\"'")
+                score = -abs(k - ideal) + (8 if tok.endswith((",", ";", ":", "\u2014", "-")) else 0) + (3 if nxt in SPLIT_WORDS else 0)
+                if score > best_score:
+                    best, best_score = k, score
+            if best is not None:
+                cuts.append(best)
+                last = best
+        edges = [0] + cuts + [len(idxs)]
+        for a, b in zip(edges[:-1], edges[1:]):
+            part = idxs[a:b]
+            beats.append({"first": part[0], "text": " ".join(tokens[x] for x in part)})
+    for k, bt in enumerate(beats):
+        bt["t0"] = 0.0 if k == 0 else times[bt["first"]][0]
+    for k, bt in enumerate(beats):
+        bt["t1"] = beats[k + 1]["t0"] if k + 1 < len(beats) else total
+    # a picture must stay at least 1.4 seconds: join very short ones to their neighbour
+    k = 0
+    while k < len(beats):
+        if beats[k]["t1"] - beats[k]["t0"] < 1.4 and len(beats) > 1:
+            if k + 1 < len(beats):
+                beats[k + 1]["text"] = beats[k]["text"] + " " + beats[k + 1]["text"]
+                beats[k + 1]["t0"] = beats[k]["t0"]
+                beats.pop(k)
+                continue
+            beats[k - 1]["text"] += " " + beats[k]["text"]
+            beats[k - 1]["t1"] = beats[k]["t1"]
+            beats.pop(k)
+            break
+        k += 1
+    return [{"t0": b["t0"], "t1": b["t1"], "text": b["text"]} for b in beats]
+
+
 def make_one(keys, genre, k, history, args, root):
     g = GENRES[genre]
     today = datetime.date.today().isoformat()
@@ -164,20 +284,8 @@ def make_one(keys, genre, k, history, args, root):
     tokens = text.split()
     times = dv.token_times(tokens, word_times, narr_len)
 
-    # a new picture every two subtitle lines (about 3 to 4 seconds)
-    chunks = dv.make_chunks(tokens, dv.CHUNK_WORDS)
-    shots = []
-    for ci in range(0, len(chunks), 2):
-        grp = chunks[ci:ci + 2]
-        t0 = 0.0 if ci == 0 else times[grp[0][0]][0]
-        shots.append({"t0": t0, "text": " ".join(tokens[x] for c in grp for x in c)})
-    for i, sh in enumerate(shots):
-        sh["t1"] = shots[i + 1]["t0"] if i + 1 < len(shots) else dur
-    if len(shots) > 1 and shots[-1]["t1"] - shots[-1]["t0"] < 1.0:
-        shots[-2]["text"] += " " + shots[-1]["text"]
-        shots.pop()
-        shots[-1]["t1"] = dur
-
+    # one picture for each sentence; long sentences get two or more
+    shots = split_beats(tokens, times, dur)
     dv.log("Choosing %d pictures..." % len(shots))
     plan = plan_story_visuals(shots, story, genre, keys)
     flags, last_img = {}, None

@@ -803,31 +803,46 @@ def add_grain(clip):
     return clip.transform(fn)
 
 
+def camera_clip(path, dur, move):
+    """Slow camera move over a picture (zoom in/out, pan, diagonal). Every frame is cut straight from the picture,
+    so the frame is always completely filled: no black bars are possible."""
+    import numpy as np
+    from PIL import Image
+    from moviepy import VideoClip
+    SW, SH = int(W * 1.25), int(H * 1.25)
+    src = Image.open(path).convert("RGB").resize((SW, SH), Image.LANCZOS)
+
+    def box(t):
+        p = min(max(t / float(dur), 0.0), 1.0)
+        p = p * p * (3 - 2 * p)                       # gentle start and stop
+        if move in (0, 1, 4, 5):
+            zz = 1.0 + 0.20 * p if move in (0, 4) else 1.20 - 0.20 * p
+            vw, vh = SW / zz, SH / zz
+            drift = 0.0
+            if move in (4, 5):
+                drift = (p - 0.5) * 0.10 * (1 if move == 4 else -1)
+            cx, cy = SW / 2.0 + drift * SW, SH / 2.0 - drift * SH
+            x0, y0 = cx - vw / 2.0, cy - vh / 2.0
+        else:
+            vw, vh = SW / 1.18, SH / 1.18
+            q = p if move == 2 else 1.0 - p
+            x0 = (SW - vw) * q
+            y0 = (SH - vh) * (0.35 + 0.30 * q)
+        x0 = min(max(x0, 0.0), SW - vw)
+        y0 = min(max(y0, 0.0), SH - vh)
+        return (x0, y0, x0 + vw, y0 + vh)
+
+    def frame(t):
+        return np.asarray(src.resize((W, H), Image.BICUBIC, box=box(t)))
+
+    return VideoClip(frame, duration=dur)
+
+
 def make_shot(path, dur, start=0.0, kind="video", idx=0):
     from moviepy import VideoFileClip, ImageClip, CompositeVideoClip, ColorClip, concatenate_videoclips
     if path and kind == "image":
         try:
-            base = ImageClip(path)
-            move = idx % 6          # 0/1 zoom in/out, 2/3 pan left/right, 4/5 diagonal zoom in/out
-            amp = 0.18
-            if move in (0, 1, 4, 5):
-                img = base.resized((W, H)).with_duration(dur)
-                zin = move in (0, 4)
-                mg = 0.07 if move in (4, 5) else 0.0     # extra size so a diagonal drift never shows an edge
-                sc = (lambda t: 1.0 + mg + amp * t / dur) if zin else (lambda t: 1.0 + mg + amp * (1 - t / dur))
-                dr = 0.05 * min(W, H) if move in (4, 5) else 0.0
-                sgn = 1 if move == 4 else -1
-                layer = img.resized(sc).with_position(
-                    lambda t: (int((W - W * sc(t)) / 2 + sgn * dr * (t / dur - 0.5)), int((H - H * sc(t)) / 2 - sgn * dr * (t / dur - 0.5))))
-            else:
-                bw, bh = int(W * 1.24), int(H * 1.24)
-                img = base.resized((bw, bh)).with_duration(dur)
-                ox, oy = bw - W, bh - H
-                if move == 2:
-                    layer = img.with_position(lambda t: (-int(ox * t / dur), -int(oy * (0.35 + 0.3 * t / dur))))
-                else:
-                    layer = img.with_position(lambda t: (-int(ox * (1 - t / dur)), -int(oy * (0.65 - 0.3 * t / dur))))
-            layers = [layer]
+            layers = [camera_clip(path, dur, idx % 6)]
             pc = particle_clip(dur, idx * 7 + 1)
             if pc is not None:
                 layers.append(pc)

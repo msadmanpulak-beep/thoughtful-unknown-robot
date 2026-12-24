@@ -1,6 +1,8 @@
 name: Daily Shorts
 
 on:
+  schedule:
+    - cron: "0 14 * * *"
   workflow_dispatch:
     inputs:
       test_only:
@@ -9,7 +11,7 @@ on:
         default: true
       count:
         description: "How many Shorts (1 to 10)"
-        default: "3"
+        default: "5"
 
 permissions:
   contents: write
@@ -43,7 +45,7 @@ jobs:
           YT_REFRESH_TOKEN: ${{ secrets.YT_REFRESH_TOKEN }}
         run: |
           COUNT="${{ github.event.inputs.count }}"
-          if [ -z "$COUNT" ]; then COUNT=3; fi
+          if [ -z "$COUNT" ]; then COUNT=5; fi
           if [ "${{ github.event.inputs.test_only }}" = "true" ]; then
             python make_short.py --no-upload --count=$COUNT
           else

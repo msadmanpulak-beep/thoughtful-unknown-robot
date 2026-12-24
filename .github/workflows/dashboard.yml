@@ -1,0 +1,53 @@
+name: Dashboard
+
+on:
+  schedule:
+    - cron: "20 */3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: dashboard
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install tools
+        run: pip install requests
+
+      - name: Build the dashboard
+        env:
+          YT_API_KEY: ${{ secrets.YT_API_KEY }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python make_dashboard.py
+
+      - name: Save the numbers history
+        run: |
+          git config user.name "video-robot"
+          git config user.email "video-robot@users.noreply.github.com"
+          git add stats_history.json || true
+          git diff --cached --quiet || (git commit -m "Update stats" && git pull --rebase && git push)
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+      - name: Publish the dashboard page
+        id: deploy
+        uses: actions/deploy-pages@v4

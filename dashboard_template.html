@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The Thoughtful Unknown - Dashboard</title>
+<style>
+:root{--bg:#f6f7f9;--card:#fff;--text:#14181f;--mute:#667085;--line:#e4e7ec;--accent:#3b6df0;--good:#16a34a;--bad:#dc2626;--warn:#d97706}
+@media (prefers-color-scheme:dark){:root{--bg:#0d1117;--card:#161b22;--text:#e6edf3;--mute:#8b949e;--line:#2b3138;--accent:#6d93ff;--good:#3fb950;--bad:#f85149;--warn:#e3a008}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:15px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+.wrap{max-width:1000px;margin:0 auto;padding:16px}
+h1{font-size:20px;margin:6px 0 2px}h2{font-size:16px;margin:0 0 10px}.mute{color:var(--mute);font-size:13px}
+.grid{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));margin:14px 0}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px;margin-bottom:12px}
+.grid .card{margin:0}.big{font-size:26px;font-weight:650}.delta{font-size:13px;margin-top:2px}
+.up{color:var(--good)}.flat{color:var(--mute)}.alert{border-left:4px solid var(--bad)}.note{border-left:4px solid var(--warn)}
+table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:8px 6px;border-bottom:1px solid var(--line);vertical-align:middle}
+th{font-size:12px;color:var(--mute);cursor:pointer;white-space:nowrap}td.n,th.n{text-align:right}
+.tbl{overflow-x:auto}img.t{width:96px;height:54px;object-fit:cover;border-radius:6px;display:block}
+.tag{display:inline-block;font-size:11px;padding:1px 7px;border-radius:99px;border:1px solid var(--line);color:var(--mute)}
+a{color:var(--accent);text-decoration:none}ul{margin:0;padding-left:18px}li{margin:4px 0}
+.ok{color:var(--good)}.fail{color:var(--bad)}svg{width:100%;height:150px}.row{display:flex;gap:12px;flex-wrap:wrap}.row>div{flex:1;min-width:260px}
+</style>
+</head>
+<body><div class="wrap">
+<h1 id="title">The Thoughtful Unknown</h1>
+<div class="mute" id="updated"></div>
+<div id="alerts"></div>
+<div class="grid" id="kpis"></div>
+<div class="card"><h2>Robot status</h2><div id="runs"></div></div>
+<div class="card"><h2>Coming up</h2><div id="upcoming"></div></div>
+<div class="row"><div class="card"><h2>Total views over time</h2><div id="c1"></div></div><div class="card"><h2>Subscribers over time</h2><div id="c2"></div></div></div>
+<div class="card"><h2>What the numbers say</h2><ul id="insights"></ul><div id="genres" class="mute" style="margin-top:8px"></div></div>
+<div class="card"><h2>All videos</h2><div class="tbl"><table id="vt"><thead><tr><th></th><th data-k="title">Title</th><th data-k="kind">Type</th><th data-k="published">Published</th><th class="n" data-k="views">Views</th><th class="n" data-k="d1">+24h</th><th class="n" data-k="likes">Likes</th><th class="n" data-k="comments">Comm.</th></tr></thead><tbody></tbody></table></div></div>
+<div id="errors" class="mute"></div>
+<div class="mute" style="margin:14px 0">Numbers refresh about every 3 hours. Shown in Bangladesh time. Only public YouTube numbers are used.</div>
+</div>
+<script>
+const DATA = __DATA__;
+const $ = id => document.getElementById(id);
+const tz = {timeZone:'Asia/Dhaka'};
+const fmtT = s => new Date(s).toLocaleString('en-GB', Object.assign({day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit',hour12:true}, tz));
+const fmtD = s => new Date(s).toLocaleDateString('en-GB', Object.assign({day:'2-digit',month:'short'}, tz));
+const nf = n => n == null ? '-' : Number(n).toLocaleString('en-US');
+const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const dl = n => n == null ? '<span class="flat">collecting data</span>' : (n > 0 ? '<span class="up">+' + nf(n) + '</span>' : '<span class="flat">' + nf(n) + '</span>');
+$('title').textContent = DATA.channel ? DATA.channel.title : 'The Thoughtful Unknown';
+$('updated').textContent = 'Last updated: ' + fmtT(DATA.updated);
+$('alerts').innerHTML = DATA.alerts.map(a => '<div class="card alert">' + esc(a) + '</div>').join('');
+const T = DATA.totals || {};
+const kp = [['Subscribers', T.subs, T.subs_d1, 'today'], ['Total views', T.views, T.views_d1, 'last 24h'], ['Views, 7 days', T.views_d7, null, ''], ['Videos', T.videos, null, '']];
+$('kpis').innerHTML = kp.map(k => '<div class="card"><div class="mute">' + k[0] + '</div><div class="big">' + nf(k[1]) + '</div>' + (k[3] ? '<div class="delta">' + dl(k[2]) + ' <span class="mute">' + k[3] + '</span></div>' : '') + '</div>').join('');
+$('runs').innerHTML = Object.keys(DATA.runs).length ? Object.entries(DATA.runs).map(([name, rs]) => {
+  const last = rs[0];
+  if (!last) return '<div>' + esc(name) + ': no runs yet</div>';
+  const ok = last.status !== 'completed' ? '<span class="mute">running now</span>' : last.conclusion === 'success' ? '<span class="ok">success</span>' : '<span class="fail">' + esc(last.conclusion) + '</span>';
+  return '<div style="margin:4px 0"><b>' + esc(name) + '</b>: ' + ok + ' <span class="mute">(' + fmtT(last.started) + ')</span> <a href="' + last.url + '">details</a></div>';
+}).join('') : '<span class="mute">No robot status available yet.</span>';
+$('upcoming').innerHTML = DATA.upcoming.length ? '<ul>' + DATA.upcoming.map(u => '<li>' + fmtT(u.slot) + ' - <span class="tag">' + u.kind + '</span> ' + esc(u.title) + '</li>').join('') + '</ul>' : '<span class="mute">Nothing scheduled yet.</span>';
+function chart(el, key) {
+  const pts = DATA.series.filter(s => s[key] != null);
+  if (pts.length < 2) { $(el).innerHTML = '<span class="mute">The chart appears after a few updates.</span>'; return; }
+  const xs = pts.map(p => new Date(p.t).getTime()), ys = pts.map(p => p[key]);
+  const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+  const px = x => 8 + (x - x0) / ((x1 - x0) || 1) * 584, py = y => 130 - (y - y0) / ((y1 - y0) || 1) * 110;
+  const d = pts.map((p, i) => (i ? 'L' : 'M') + px(new Date(p.t).getTime()).toFixed(1) + ' ' + py(p[key]).toFixed(1)).join(' ');
+  $(el).innerHTML = '<svg viewBox="0 0 600 150" preserveAspectRatio="none"><path d="' + d + '" fill="none" stroke="var(--accent)" stroke-width="2.5" vector-effect="non-scaling-stroke"/></svg><div class="mute">' + fmtD(pts[0].t) + ' to ' + fmtD(pts[pts.length - 1].t) + ': ' + nf(ys[0]) + ' to ' + nf(ys[ys.length - 1]) + '</div>';
+}
+chart('c1', 'views'); chart('c2', 'subs');
+$('insights').innerHTML = DATA.insights.length ? DATA.insights.map(i => '<li>' + esc(i) + '</li>').join('') : '<li class="mute">Insights appear once there are videos with views.</li>';
+$('genres').innerHTML = DATA.genre_avg.length ? 'Average views by Short genre: ' + DATA.genre_avg.map(g => esc(g.genre) + ' ' + g.avg + ' (' + g.videos + ')').join(' | ') : '';
+let sortK = 'published', sortDir = -1;
+function table() {
+  const rows = DATA.videos.slice().sort((a, b) => { const x = a[sortK], y = b[sortK]; return (x == null ? -1 : y == null ? 1 : x > y ? 1 : x < y ? -1 : 0) * sortDir; });
+  document.querySelector('#vt tbody').innerHTML = rows.map(v => '<tr><td><a href="https://www.youtube.com/watch?v=' + v.id + '"><img class="t" loading="lazy" src="' + v.thumb + '" alt=""></a></td><td><a href="https://www.youtube.com/watch?v=' + v.id + '">' + esc(v.title) + '</a></td><td><span class="tag">' + v.kind + '</span></td><td>' + fmtD(v.published) + '</td><td class="n">' + nf(v.views) + '</td><td class="n">' + dl(v.d1) + '</td><td class="n">' + nf(v.likes) + '</td><td class="n">' + nf(v.comments) + '</td></tr>').join('') || '<tr><td colspan="8" class="mute">No videos found yet.</td></tr>';
+}
+document.querySelectorAll('#vt th[data-k]').forEach(th => th.onclick = () => { const k = th.dataset.k; sortDir = (sortK === k) ? -sortDir : -1; sortK = k; table(); });
+table();
+$('errors').innerHTML = DATA.errors.map(e => '<div>Note: ' + esc(e) + '</div>').join('');
+</script>
+</body></html>

@@ -15,8 +15,10 @@ dv.VOICE_RATE = "-12%"      # slower, calmer narration for the stories
 dv.IMG_W, dv.IMG_H = 900, 1600
 
 HISTORY = "history_shorts.json"
-# publish times in UTC (Bangladesh time is UTC+6), spread over the day, avoiding the 6 PM long video
-SLOTS = ["02:30", "04:00", "05:30", "07:00", "08:30", "10:00", "11:00", "13:30", "15:00", "16:00"]
+# Publish times in UTC. Bangladesh time is UTC+6, so these are 10 PM, 2 AM, 6 AM, 10 AM and 2 PM Bangladesh time.
+# (2 AM, 6 AM, 10 AM, 2 PM and 10 PM; the long video keeps its own 6 PM time.)
+SLOTS = ["16:00", "20:00", "00:00", "04:00", "08:00"]
+
 
 STYLE_REAL = ", cinematic photorealistic film still, dramatic moody lighting, shallow depth of field, rich detail, no text, no letters, no watermark"
 FX_DARK = {"grain": 6, "particles": 35, "pcolor": (255, 240, 220)}
@@ -76,14 +78,20 @@ def save_hist(h):
         json.dump(h, f, indent=2, ensure_ascii=False)
 
 
-def slot_for(hhmm):
-    """Next time this UTC clock time comes around, at least 20 minutes from now."""
-    hh, mm = [int(x) for x in hhmm.split(":")]
-    now = datetime.datetime.now(datetime.timezone.utc)
-    slot = now.replace(hour=hh, minute=mm, second=0, microsecond=0)
-    if slot < now + datetime.timedelta(minutes=20):
-        slot += datetime.timedelta(days=1)
-    return slot
+def pick_slot(used_keys, now=None):
+    """The earliest publish time (from SLOTS) that is at least 20 minutes away and not already taken."""
+    now = now or datetime.datetime.now(datetime.timezone.utc)
+    cands = []
+    for hhmm in SLOTS:
+        hh, mm = [int(x) for x in hhmm.split(":")]
+        for d in range(0, 4):
+            s = now.replace(hour=hh, minute=mm, second=0, microsecond=0) + datetime.timedelta(days=d)
+            if s >= now + datetime.timedelta(minutes=20):
+                cands.append(s)
+    for s in sorted(cands):
+        if s.strftime("%Y-%m-%dT%H:%M:%SZ") not in used_keys:
+            return s
+    return None
 
 
 REFERENCE_STORIES = """STORY A
@@ -259,10 +267,9 @@ def split_beats(tokens, times, total):
 def make_one(keys, genre, k, history, args, root):
     g = GENRES[genre]
     today = datetime.date.today().isoformat()
-    slot = None if "--now" in args else slot_for(SLOTS[k % len(SLOTS)])
-    slot_key = slot.strftime("%Y-%m-%dT%H:%M:%SZ") if slot else ""
-    if "--no-upload" not in args and "--force" not in args and slot and any(h.get("slot") == slot_key for h in history):
-        dv.log("Short %d: this publish time is already used. Skipping." % (k + 1))
+    used = {h.get("slot") for h in history}
+    if "--no-upload" not in args and "--now" not in args and pick_slot(used) is None:
+        dv.log("Short %d: no free publish time. Skipping." % (k + 1))
         return None
 
     dv.log("=== Short %d: %s ===" % (k + 1, g["name"]))
@@ -336,7 +343,7 @@ def make_one(keys, genre, k, history, args, root):
     }
     if not any(h.lower() == "#shorts" for h in meta["hashtags"]):
         meta["hashtags"][0] = "#Shorts"
-    final_slot = None if "--now" in args else slot_for(SLOTS[k % len(SLOTS)])
+    final_slot = None if "--now" in args else pick_slot({h.get("slot") for h in history})
     vid = dv.upload(out, meta, flags, None, final_slot)
     dv.log("UPLOADED Short %d%s: https://www.youtube.com/watch?v=%s" % (
         k + 1, (", goes public at %s UTC" % final_slot.strftime("%Y-%m-%d %H:%M")) if final_slot else "", vid))

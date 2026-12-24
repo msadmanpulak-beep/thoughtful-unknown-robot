@@ -1,1 +1,23 @@
-[]
+[
+  {
+    "date": "2026-12-24",
+    "title": "The Recording He Was Never Supposed to Hear",
+    "video_id": "KbaGurGwHlM",
+    "genre": "psych",
+    "slot": "2026-12-25T00:00:00Z"
+  },
+  {
+    "date": "2026-12-24",
+    "title": "The Knocking Outside the Space Station",
+    "video_id": "Y67Ep5Z08Vw",
+    "genre": "scifi",
+    "slot": "2026-12-25T04:00:00Z"
+  },
+  {
+    "date": "2026-12-24",
+    "title": "The Midnight Call That Cost Everything",
+    "video_id": "1i06fJQw_is",
+    "genre": "thriller",
+    "slot": "2026-12-25T08:00:00Z"
+  }
+]

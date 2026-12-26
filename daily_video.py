@@ -133,8 +133,11 @@ def find_models(keys):
     return [x[3] for x in found]
 
 
-def gemini_json(prompt, keys):
+def gemini_json(prompt, keys, light=False):
+    """light=True is for simple jobs: it tries the small 'lite' models first, to save the big model's free allowance."""
     models = [keys.get("GEMINI_MODEL")] + find_models(keys) + ["gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-flash-latest", "gemini-flash-lite-latest"]
+    if light:
+        models = sorted([m for m in models if m], key=lambda m: "lite" not in m)
     tried, last = [], ""
     for m in models:
         if not m or m in tried:
@@ -149,7 +152,8 @@ def gemini_json(prompt, keys):
         }
         for attempt in range(2):
             try:
-                r = requests.post(url, params={"key": keys["GEMINI_API_KEY"]}, json=body, timeout=240)
+                time.sleep(2)
+                r = requests.post(url, params={"key": keys["GEMINI_API_KEY"]}, json=body, timeout=150)
             except requests.RequestException as e:
                 last = str(e)
                 break
@@ -258,14 +262,17 @@ def make_voice(text, path, keys):
     """Records the narration. Returns a list of (start, end) seconds for each spoken word (may be empty)."""
     voice = keys.get("VOICE") or "en-US-AndrewNeural"
     err = None
-    for attempt in range(4):
+    waits = [8, 25, 60, 90, 150, 0]
+    for attempt in range(len(waits)):
         try:
             words = asyncio.run(_tts(text, voice, VOICE_RATE, path))
             if os.path.exists(path) and os.path.getsize(path) > 1000:
                 return words
         except Exception as e:
             err = e
-            time.sleep(4)
+            log("Voice service said no (try %d of %d): %s" % (attempt + 1, len(waits), str(e)[:90]))
+            if waits[attempt]:
+                time.sleep(waits[attempt])
     raise RuntimeError("Voiceover failed: %s" % err)
 
 
@@ -391,12 +398,12 @@ def cloudflare_image(prompt, dest, keys):
         return None
     url = "https://api.cloudflare.com/client/v4/accounts/%s/ai/run/@cf/black-forest-labs/flux-1-schnell" % acct
     full = (prompt.strip() + AI_STYLE)[:1900]
-    for attempt in range(2):
+    for attempt in range(3):
         try:
             r = requests.post(url, headers={"Authorization": "Bearer " + tok}, json={"prompt": full, "steps": 4}, timeout=120)
         except Exception as e:
             log("Cloudflare picture error (%s)." % str(e)[:80])
-            time.sleep(3)
+            time.sleep(10 * (attempt + 1))
             continue
         if r.status_code == 200:
             data = None
@@ -415,17 +422,21 @@ def cloudflare_image(prompt, dest, keys):
                     f.write(data)
                 return finalize_image(dest)
             log("Cloudflare gave an answer without a picture.")
-        elif r.status_code in (401, 403):
-            log("Cloudflare did not accept your account ID or token (%s). Skipping Cloudflare." % r.status_code)
+            time.sleep(5)
+            continue
+        low = r.text.lower()
+        snippet = r.text[:160].replace("\n", " ")
+        if r.status_code in (401, 403):
+            log("Cloudflare did not accept your account ID or token (%s). Skipping Cloudflare. %s" % (r.status_code, snippet))
             _ai_state["cf_dead"] = True
             return None
-        elif r.status_code == 429 or "neuron" in r.text.lower() or "capacity" in r.text.lower():
-            log("Cloudflare's free daily allowance seems used up (%s). Skipping Cloudflare for this run." % r.status_code)
+        if "daily free allocation" in low or "4006" in low or "used up" in low:
+            log("Cloudflare's FREE DAILY ALLOWANCE is used up (%s). It refills at midnight UTC. %s" % (r.status_code, snippet))
             _ai_state["cf_dead"] = True
             return None
-        else:
-            log("Cloudflare picture failed (status %s: %s)." % (r.status_code, r.text[:100].replace("\n", " ")))
-        time.sleep(3)
+        # anything else (busy, rate limit, short outage) is treated as temporary: wait and try again
+        log("Cloudflare is busy or refused for now (status %s): %s" % (r.status_code, snippet))
+        time.sleep(15 * (attempt + 1))
     return None
 
 
@@ -572,7 +583,7 @@ Lines:
 """ % (meta.get("title", ""), numbered)
     out = {}
     try:
-        data = gemini_json(prompt, keys)
+        data = gemini_json(prompt, keys, light=True)
         for it in data.get("shots", []):
             out[int(it.get("id"))] = (str(it.get("q") or "").strip(), str(it.get("alt") or "").strip())
     except Exception as e:
@@ -1190,6 +1201,9 @@ def main():
 
     log("Step 5/5: uploading to YouTube...")
     final_slot = None if "--now" in args else next_publish_slot(keys)
+    if final_slot is not None and (final_slot - datetime.datetime.now(datetime.timezone.utc)).total_seconds() > 14 * 3600:
+        log("Today's publish time has already passed (the run started late), so this video goes public right away.")
+        final_slot = None
     vid = upload(out, meta, flags, thumb, final_slot)
     if final_slot is None:
         log("PUBLISHED: https://www.youtube.com/watch?v=%s" % vid)

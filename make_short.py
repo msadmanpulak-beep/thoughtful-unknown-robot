@@ -195,7 +195,7 @@ Lines:
        story.get("character_look", ""), story.get("setting_look", ""), numbered)
     out = {}
     try:
-        for it in dv.gemini_json(prompt, keys).get("shots", []):
+        for it in dv.gemini_json(prompt, keys, light=True).get("shots", []):
             if it.get("prompt"):
                 out[int(it.get("id"))] = {"kind": "ai", "prompt": str(it["prompt"])}
     except Exception as e:

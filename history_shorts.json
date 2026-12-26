@@ -19,5 +19,26 @@
     "video_id": "1i06fJQw_is",
     "genre": "thriller",
     "slot": "2026-12-25T08:00:00Z"
+  },
+  {
+    "date": "2026-12-26",
+    "title": "The Midnight Clock He Couldn't Stop Winding",
+    "video_id": "t1Pylgw34Gc",
+    "genre": "thriller",
+    "slot": "2026-12-26T20:00:00Z"
+  },
+  {
+    "date": "2026-12-26",
+    "title": "The Dead Telegraph Line That Knew His Name",
+    "video_id": "MC07xSH6K-Q",
+    "genre": "history",
+    "slot": "2026-12-27T00:00:00Z"
+  },
+  {
+    "date": "2026-12-26",
+    "title": "The Antique Bell Box in the Hallway",
+    "video_id": "cO1DRypcEfg",
+    "genre": "suspense",
+    "slot": "2026-12-27T04:00:00Z"
   }
 ]

@@ -2,7 +2,7 @@ name: Daily Shorts
 
 on:
   schedule:
-    - cron: "0 14 * * *"
+    - cron: "47 8 * * *"
   workflow_dispatch:
     inputs:
       test_only:

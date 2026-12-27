@@ -122,6 +122,28 @@ Sam relaxes, relieved that the old man is completely rational. Then, Jack slowly
 Sam looks down at the desk. While they were talking, the steaming cup across from him had drained to the last drop, and a faint, wet fingerprint was slowly fading on the rim."""
 
 
+OPENINGS = [
+    "Start in the MIDDLE OF ACTION: the character is already doing something urgent. No clock time in the first sentence.",
+    "Start with a line of SPOKEN DIALOGUE in quotation marks.",
+    "Start with a SURPRISING FACT or a date that sounds impossible but is the key to the story.",
+    "Start with a QUESTION the viewer cannot ignore.",
+    "Start with an UNUSUAL OBJECT and the one thing it does that it should not.",
+    "Start with a SOUND or a SENSORY DETAIL (a hum, a smell, a cold draft, a taste).",
+    "Start with a RULE someone was given, then one short line about what happens if it is broken.",
+    "Start with a short, ominous STATEMENT about how the story ends, then go back to the beginning.",
+    "Start with a NAME and a JOB, then one strange thing about that job.",
+    "Start with a PLACE that should be empty, but is not.",
+]
+OVERUSED_NAMES = "Leo, Maya, Jack, Sam, Elias, Elara, Vance, Thorne, Aris, Kael, Lena, Marcus, Julian, Silas"
+
+
+def bad_opening(narration):
+    first = str(narration).strip().split(".")[0].lower()
+    if re.match(r"^(every|each)\s+(single\s+)?(night|morning|evening|day|afternoon|sunday|monday|tuesday|wednesday|thursday|friday|saturday)", first):
+        return True
+    return bool(re.match(r"^(at|every night at|each night at)\s+\d", first))
+
+
 def pick_ending():
     r = random.uniform(0, sum(w for _, w in ENDINGS))
     for text, w in ENDINGS:
@@ -131,8 +153,13 @@ def pick_ending():
     return ENDINGS[0][0]
 
 
-def write_story(keys, genre, past_titles):
+def write_story(keys, genre, history):
     g = GENRES[genre]
+    past_titles = [h.get("title", "") for h in history]
+    past_openings = [h.get("opening", "") for h in history if h.get("opening")][-30:]
+    recent = {h.get("opening_style") for h in history[-3:]}
+    choices = [i for i in range(len(OPENINGS)) if i not in recent] or list(range(len(OPENINGS)))
+    style = random.choice(choices)
     ending = pick_ending()
     prompt = """You write gripping YouTube Shorts stories for the channel "The Thoughtful Unknown".
 Write %s.
@@ -143,11 +170,17 @@ Never copy their plots, names, objects or lines.
 %s
 
 What makes them work:
-- The first sentence names a specific time, place or object and a strange habit or rule (a hook with real detail).
+- A first sentence with real, specific detail that makes the viewer need to know more.
 - Real names, concrete details (a time on the clock, a street, a drink, a sound), short sharp sentences.
 - A pattern or rule is set up, it works for a while, then it BREAKS ("Until tonight.").
 - The last 3 or 4 sentences deliver the turn: something chilling, tragic or surprising, with a final image or line
   that stays in the mind. Do not explain the mystery. Leave a shiver.
+
+HOW THIS STORY MUST OPEN: %s
+- The three examples all begin with "Every night/evening at (a time)". That is only their pattern. YOUR story must NOT
+  begin that way, must not begin with "Every" or "Each", and must not begin with a clock time.
+- Past stories began like this, so do NOT start anything like them: %s
+- Do not use these overused names: %s. Invent fresh, less common names that fit the setting.
 
 Rules:
 - Narration is ONE story of 170 to 230 words, plain spoken English, no stage directions, no emojis, no hashtags.
@@ -163,14 +196,27 @@ Rules:
 Return ONLY JSON in exactly this shape:
 {"title": "...", "description": "...", "hashtags": ["#Shorts", "#...", "#..."], "tags": ["..."],
  "narration": "...", "art_style": "...", "character_look": "...", "setting_look": "...", "twist": "..."}
-""" % (g["brief"], ending, REFERENCE_STORIES, "; ".join(past_titles[-40:]) or "(none yet)")
-    for attempt in range(3):
+""" % (g["brief"], ending, REFERENCE_STORIES, OPENINGS[style], " | ".join(past_openings) or "(none yet)",
+       OVERUSED_NAMES, "; ".join(past_titles[-40:]) or "(none yet)")
+    last = None
+    for attempt in range(5):
         data = dv.gemini_json(prompt, keys)
         words = len(str(data.get("narration", "")).split())
-        if data.get("title") and 140 <= words <= 270:
-            data["ending"] = ending
-            return data
-        dv.log("Story looked the wrong length (%d words). Asking again." % words)
+        if not (data.get("title") and 140 <= words <= 270):
+            dv.log("Story looked the wrong length (%d words). Asking again." % words)
+            continue
+        last = data
+        if bad_opening(data["narration"]) and attempt < 4:
+            dv.log("The story opened with the old 'Every night at...' habit. Asking again.")
+            continue
+        data["ending"] = ending
+        data["opening_style"] = style
+        data["opening"] = " ".join(str(data["narration"]).split()[:14])
+        return data
+    if last:
+        last["ending"], last["opening_style"] = ending, style
+        last["opening"] = " ".join(str(last["narration"]).split()[:14])
+        return last
     raise RuntimeError("Could not get a good story.")
 
 
@@ -276,7 +322,7 @@ def make_one(keys, genre, k, history, args, root):
     dv.AI_STYLE = g["style"]
     dv.AI_SEED = random.randint(1, 900000)
     dv.FX = g.get("fx", {"grain": 0, "particles": 0, "pcolor": (255, 255, 255)})
-    story = write_story(keys, genre, [h.get("title", "") for h in history])
+    story = write_story(keys, genre, history)
     dv.log("Story: %s" % story["title"])
     work = os.path.join(root, today, "short_%d" % (k + 1))
     os.makedirs(work, exist_ok=True)
@@ -348,6 +394,7 @@ def make_one(keys, genre, k, history, args, root):
     dv.log("UPLOADED Short %d%s: https://www.youtube.com/watch?v=%s" % (
         k + 1, (", goes public at %s UTC" % final_slot.strftime("%Y-%m-%d %H:%M")) if final_slot else "", vid))
     return {"date": today, "title": story["title"], "video_id": vid, "genre": genre,
+            "opening": story.get("opening", ""), "opening_style": story.get("opening_style"),
             "slot": final_slot.strftime("%Y-%m-%dT%H:%M:%SZ") if final_slot else ""}
 
 

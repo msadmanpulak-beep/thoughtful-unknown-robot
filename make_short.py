@@ -268,7 +268,7 @@ def split_beats(tokens, times, total):
     if cur:
         sents.append(cur)
     beats = []
-    for idxs in sents:
+    for si, idxs in enumerate(sents):
         d = times[idxs[-1]][1] - times[idxs[0]][0]
         n = max(1, int(math.ceil(d / 5.6)))          # about one picture for every 5 seconds of a long sentence
         n = min(n, max(1, len(idxs) // 6))
@@ -288,7 +288,7 @@ def split_beats(tokens, times, total):
         edges = [0] + cuts + [len(idxs)]
         for a, b in zip(edges[:-1], edges[1:]):
             part = idxs[a:b]
-            beats.append({"first": part[0], "text": " ".join(tokens[x] for x in part)})
+            beats.append({"first": part[0], "sent": si, "text": " ".join(tokens[x] for x in part)})
     for k, bt in enumerate(beats):
         bt["t0"] = 0.0 if k == 0 else times[bt["first"]][0]
     for k, bt in enumerate(beats):
@@ -307,7 +307,26 @@ def split_beats(tokens, times, total):
             beats.pop(k)
             break
         k += 1
-    return [{"t0": b["t0"], "t1": b["t1"], "text": b["text"]} for b in beats]
+    return [{"t0": b["t0"], "t1": b["t1"], "text": b["text"], "sent": b["sent"]} for b in beats]
+
+
+def group_shots(shots, min_seconds=3.4):
+    """Cuts can be frequent, but AI pictures are limited. Shots of one sentence share ONE picture (with a different
+    camera move for each cut), and very short sentences share a picture with the next one."""
+    groups, cur, dur = [], [], 0.0
+    for i, sh in enumerate(shots):
+        cur.append(i)
+        dur += sh["t1"] - sh["t0"]
+        end_of_sentence = i + 1 >= len(shots) or shots[i + 1]["sent"] != sh["sent"]
+        if end_of_sentence and dur >= min_seconds:
+            groups.append(cur)
+            cur, dur = [], 0.0
+    if cur:
+        if groups and dur < 2.0:
+            groups[-1] += cur
+        else:
+            groups.append(cur)
+    return groups
 
 
 def make_one(keys, genre, k, history, args, root):
@@ -339,14 +358,14 @@ def make_one(keys, genre, k, history, args, root):
 
     # one picture for each sentence; long sentences get two or more
     shots = split_beats(tokens, times, dur)
-    dv.log("Choosing %d pictures..." % len(shots))
-    plan = plan_story_visuals(shots, story, genre, keys)
-    flags, last_img = {}, None
-    made = 0
-    for i, sh in enumerate(shots):
-        it = plan[i]
+    groups = group_shots(shots)
+    units = [{"text": " ".join(shots[i]["text"] for i in grp)} for grp in groups]
+    dv.log("Choosing %d pictures for %d cuts..." % (len(groups), len(shots)))
+    plan = plan_story_visuals(units, story, genre, keys)
+    flags, last_img, made = {}, None, 0
+    for gi, grp in enumerate(groups):
         path, kind = None, "video"
-        img = dv.ai_image(str(it["prompt"]), os.path.join(work, "ai_%02d.jpg" % i), keys)
+        img = dv.ai_image(str(plan[gi]["prompt"]), os.path.join(work, "ai_%02d.jpg" % gi), keys)
         if img:
             path, kind = img, "image"
             flags["ai"] = True
@@ -354,13 +373,14 @@ def make_one(keys, genre, k, history, args, root):
             made += 1
         elif last_img:
             path, kind = last_img, "image"        # same character and place, different camera move
-            dv.log("Picture %d could not be made; reusing the previous one." % (i + 1))
-        sh["path"], sh["kind"], sh["start"] = path, kind, 0.0
-        if i % 6 == 0:
-            dv.log("Pictures %d of %d done (%d new AI pictures so far)." % (i + 1, len(shots), made))
-    dv.log("AI pictures made: %d of %d. By service: %s" % (made, len(shots), dv._ai_state.get("by") or "none"))
-    if made < 0.7 * len(shots):
-        msg = "Only %d of %d AI pictures could be made, so this Short would not match its story." % (made, len(shots))
+            dv.log("Picture %d could not be made; reusing the previous one." % (gi + 1))
+        for i in grp:
+            shots[i]["path"], shots[i]["kind"], shots[i]["start"] = path, kind, 0.0
+        if gi % 4 == 0:
+            dv.log("Pictures %d of %d done (%d new AI pictures so far)." % (gi + 1, len(groups), made))
+    dv.log("AI pictures made: %d of %d. By service: %s" % (made, len(groups), dv._ai_state.get("by") or "none"))
+    if made < 0.7 * len(groups):
+        msg = "Only %d of %d AI pictures could be made, so this Short would not match its story." % (made, len(groups))
         if "--no-upload" in args:
             dv.log("WARNING: " + msg + " (test mode, so it is built anyway)")
         else:

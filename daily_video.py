@@ -133,11 +133,15 @@ def find_models(keys):
     return [x[3] for x in found]
 
 
+_gem_bad = {}
+
+
 def gemini_json(prompt, keys, light=False):
     """light=True is for simple jobs: it tries the small 'lite' models first, to save the big model's free allowance."""
     models = [keys.get("GEMINI_MODEL")] + find_models(keys) + ["gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-flash-latest", "gemini-flash-lite-latest"]
     if light:
         models = sorted([m for m in models if m], key=lambda m: "lite" not in m)
+    models = sorted([m for m in models if m], key=lambda m: _gem_bad.get(m, 0))      # models that failed earlier go last
     tried, last = [], ""
     for m in models:
         if not m or m in tried:
@@ -153,7 +157,7 @@ def gemini_json(prompt, keys, light=False):
         for attempt in range(2):
             try:
                 time.sleep(2)
-                r = requests.post(url, params={"key": keys["GEMINI_API_KEY"]}, json=body, timeout=150)
+                r = requests.post(url, params={"key": keys["GEMINI_API_KEY"]}, json=body, timeout=100)
             except requests.RequestException as e:
                 last = str(e)
                 break
@@ -170,6 +174,7 @@ def gemini_json(prompt, keys, light=False):
                 time.sleep(20 * (attempt + 1))
                 continue
             break
+        _gem_bad[m] = _gem_bad.get(m, 0) + 1
         log("Model %s did not work (%s). Trying the next one." % (m, str(last)[:150]))
     raise RuntimeError("The AI writer could not answer: %s" % last)
 
@@ -258,22 +263,95 @@ async def _tts(text, voice, rate, path):
     return words
 
 
+_voice_state = {"edge_dead": False, "piper": None, "used_edge": False, "used_piper": False}
+PIPER_URL = "https://github.com/rhasspy/piper/releases/download/v0.0.2/voice-en-us-ryan-high.tar.gz"
+
+
+def load_piper():
+    """Loads the offline backup voice (installs and downloads it the first time it is needed)."""
+    if _voice_state["piper"] is not None:
+        return _voice_state["piper"]
+    import glob, tarfile
+    try:
+        from piper import PiperVoice
+    except ImportError:
+        log("Installing the backup voice tool...")
+        subprocess.run([sys.executable, "-m", "pip", "install", "-q", "piper-tts"], check=True, timeout=600)
+        from piper import PiperVoice
+    folder = os.path.join(HERE, "piper_voice")
+    os.makedirs(folder, exist_ok=True)
+    found = glob.glob(os.path.join(folder, "**", "*.onnx"), recursive=True)
+    if not found:
+        log("Downloading the backup voice...")
+        tgz = os.path.join(folder, "voice.tar.gz")
+        download(PIPER_URL, tgz)
+        with tarfile.open(tgz) as t:
+            t.extractall(folder)
+        os.remove(tgz)
+        found = glob.glob(os.path.join(folder, "**", "*.onnx"), recursive=True)
+    _voice_state["piper"] = PiperVoice.load(found[0])
+    return _voice_state["piper"]
+
+
+def piper_speak(text, path):
+    """Speaks with the offline backup voice. Returns estimated (start, end) seconds for every word."""
+    import wave
+    from piper import SynthesisConfig
+    voice = load_piper()
+    try:
+        pct = float(str(VOICE_RATE).replace("%", "").replace("+", ""))
+    except Exception:
+        pct = -4.0
+    cfg = SynthesisConfig(length_scale=1.06 / max(0.5, 1.0 + pct / 100.0), sentence_silence=0.3)
+    wav_path = path.rsplit(".", 1)[0] + "_backup.wav"
+    with wave.open(wav_path, "wb") as w:
+        voice.synthesize_wav(text, w, syn_config=cfg)
+    try:
+        import imageio_ffmpeg
+        subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(), "-y", "-loglevel", "error", "-i", wav_path, "-codec:a", "libmp3lame",
+                        "-q:a", "3", path], check=True, timeout=300, stdin=subprocess.DEVNULL)
+    except Exception:
+        shutil.copy(wav_path, path)
+    total = audio_length(path)
+    toks = text.split()
+    pauses = [0.3 if t.rstrip("\"')").endswith((".", "?", "!")) else 0.12 if t.rstrip("\"')").endswith((",", ";", ":")) else 0.0 for t in toks]
+    speech = max(0.5, total - sum(pauses))
+    weights = [len(t) + 1 for t in toks]
+    tw = float(sum(weights)) or 1.0
+    out, t = [], 0.05
+    for w_, pz in zip(weights, pauses):
+        d = speech * w_ / tw
+        out.append((t, t + d))
+        t += d + pz
+    return out
+
+
 def make_voice(text, path, keys):
-    """Records the narration. Returns a list of (start, end) seconds for each spoken word (may be empty)."""
+    """Records the narration. Returns a list of (start, end) seconds for each spoken word (may be empty).
+    Uses Microsoft's free voice; if it keeps refusing, switches to an offline backup voice."""
     voice = keys.get("VOICE") or "en-US-AndrewNeural"
     err = None
-    waits = [8, 25, 60, 90, 150, 0]
-    for attempt in range(len(waits)):
-        try:
-            words = asyncio.run(_tts(text, voice, VOICE_RATE, path))
-            if os.path.exists(path) and os.path.getsize(path) > 1000:
-                return words
-        except Exception as e:
-            err = e
-            log("Voice service said no (try %d of %d): %s" % (attempt + 1, len(waits), str(e)[:90]))
-            if waits[attempt]:
-                time.sleep(waits[attempt])
-    raise RuntimeError("Voiceover failed: %s" % err)
+    if not _voice_state["edge_dead"]:
+        waits = [8, 25, 60, 0]
+        for attempt in range(len(waits)):
+            try:
+                words = asyncio.run(_tts(text, voice, VOICE_RATE, path))
+                if os.path.exists(path) and os.path.getsize(path) > 1000:
+                    _voice_state["used_edge"] = True
+                    return words
+            except Exception as e:
+                err = e
+                log("Voice service said no (try %d of %d): %s" % (attempt + 1, len(waits), str(e)[:90]))
+                if waits[attempt]:
+                    time.sleep(waits[attempt])
+        _voice_state["edge_dead"] = True
+        log("The Microsoft voice keeps refusing. Switching to the backup voice for the rest of this run.")
+    try:
+        words = piper_speak(text, path)
+        _voice_state["used_piper"] = True
+        return words
+    except Exception as e:
+        raise RuntimeError("Voiceover failed with both voices: %s | %s" % (err, e))
 
 
 def download(url, dest):
@@ -1123,32 +1201,40 @@ def main():
         json.dump(meta, f, indent=2, ensure_ascii=False)
 
     log("Step 2/5: recording the voiceover and planning the cuts...")
-    scenes, lines = [], []
-    for i, s in enumerate(meta["scenes"]):
-        text = " ".join(str(s["narration"]).split())
-        audio = os.path.join(work, "voice_%02d.mp3" % i)
-        word_times = make_voice(text, audio, keys)
-        narr_len = audio_length(audio)
-        dur = narr_len + 0.5
-        tokens = text.split()
-        times = token_times(tokens, word_times, narr_len)
-        shots = []
-        for ci, c in enumerate(make_chunks(tokens)):
-            st = 0.0 if ci == 0 else times[c[0]][0]
-            txt = " ".join(tokens[k] for k in c)
-            if shots and st - shots[-1]["t0"] < 0.8:
-                shots[-1]["text"] += " " + txt          # keep every cut at least 0.8 seconds
-            else:
-                shots.append({"t0": st, "text": txt})
-        for k, sh in enumerate(shots):
-            sh["t1"] = shots[k + 1]["t0"] if k + 1 < len(shots) else dur
-        if len(shots) > 1 and dur - shots[-1]["t0"] < 0.8:
-            shots[-2]["text"] += " " + shots[-1]["text"]
-            shots.pop()
-            shots[-1]["t1"] = dur
-        for k, sh in enumerate(shots):
-            lines.append({"scene": i, "k": k, "text": sh["text"]})
-        scenes.append({"audio": audio, "text": text, "words": word_times, "shots": shots})
+    def record_scenes():
+        scenes, lines = [], []
+        for i, s in enumerate(meta["scenes"]):
+            text = " ".join(str(s["narration"]).split())
+            audio = os.path.join(work, "voice_%02d.mp3" % i)
+            word_times = make_voice(text, audio, keys)
+            narr_len = audio_length(audio)
+            dur = narr_len + 0.5
+            tokens = text.split()
+            times = token_times(tokens, word_times, narr_len)
+            shots = []
+            for ci, c in enumerate(make_chunks(tokens)):
+                st = 0.0 if ci == 0 else times[c[0]][0]
+                txt = " ".join(tokens[k] for k in c)
+                if shots and st - shots[-1]["t0"] < 0.8:
+                    shots[-1]["text"] += " " + txt          # keep every cut at least 0.8 seconds
+                else:
+                    shots.append({"t0": st, "text": txt})
+            for k, sh in enumerate(shots):
+                sh["t1"] = shots[k + 1]["t0"] if k + 1 < len(shots) else dur
+            if len(shots) > 1 and dur - shots[-1]["t0"] < 0.8:
+                shots[-2]["text"] += " " + shots[-1]["text"]
+                shots.pop()
+                shots[-1]["t1"] = dur
+            for k, sh in enumerate(shots):
+                lines.append({"scene": i, "k": k, "text": sh["text"]})
+            scenes.append({"audio": audio, "text": text, "words": word_times, "shots": shots})
+        return scenes, lines
+
+    scenes, lines = record_scenes()
+    if _voice_state["used_edge"] and _voice_state["used_piper"]:
+        log("The voice changed in the middle, so everything is recorded again with one voice.")
+        _voice_state["used_edge"] = _voice_state["used_piper"] = False
+        scenes, lines = record_scenes()
 
     log("Step 2/5 (continued): finding a real video clip for each of the %d subtitle changes..." % len(lines))
     plan = plan_visuals(lines, meta, keys)
